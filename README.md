@@ -30,6 +30,7 @@ Reusable AI agent skills for specification-driven and autonomous (harness) devel
 | [magi](skills/magi/) | Put a question to three independent LLM CLIs from different vendors and return a tallied verdict or a cross-checked research report, with a matrix of who said what |
 | [skill-suggest](skills/skill-suggest/) | Auto-detect project tech stack and suggest optimal skills from skills.sh registry |
 | [ja-humanizer](skills/ja-humanizer/) | Draft and revise Japanese with the writer's voice, usage-aware wording and document-specific checks; review internally before returning prose |
+| [geo-checker](skills/geo-checker/) | Review whether an article draft answers its intended reader questions and observe which brands, domains, and articles a search-enabled AI cites for the same questions |
 | [harness-init](skills/harness-init/) | Install a Harness Engineering control loop (Planner/Generator/Evaluator agents, hooks, guard scripts) into a project |
 | [harness-plan](skills/harness-plan/) | Plan an epic: draft a product-spec, derive a sprint roadmap, and emit one tracker Issue per sprint |
 | [harness-loop](skills/harness-loop/) | Run the autonomous Generator⇄Evaluator sprint control loop to rubric convergence and open PRs |
@@ -62,6 +63,7 @@ npx skills add anyoneanderson/agent-skills --skill agent-delegate -g -y
 npx skills add anyoneanderson/agent-skills --skill magi -g -y
 npx skills add anyoneanderson/agent-skills --skill skill-suggest -g -y
 npx skills add anyoneanderson/agent-skills --skill ja-humanizer -g -y
+npx skills add anyoneanderson/agent-skills --skill geo-checker -g -y
 
 # Harness Engineering (autonomous) — install spec-rules-init + spec-workflow-init first
 npx skills add anyoneanderson/agent-skills --skill harness-init -g -y
@@ -312,15 +314,22 @@ npx skills add anyoneanderson/agent-skills --skill harness-loop -g -y
 
 16. **skill-suggest** analyzes the project's manifest files (package.json, Cargo.toml, etc.), searches the skills.sh registry for matching best-practice skills, and installs them with agent-targeted installation to prevent unwanted directory creation.
 
+### Content Review & AI Citation Observation
+
+17. **geo-checker** checks whether an article draft answers its intended reader questions (`review`) and observes whether a search-enabled AI cites the published article (`observe`) using the same canonical URL and question set:
+    - Standalone Python 3.9+ CLI (standard library only; default model `gpt-6.1-terra`)
+    - Distinguishes brand mentions (with optional `context` terms for shared names), domain citations, target article citations, and failed observations
+    - Records `question_sha256`, `requested_model`, returned `model`, and `search_country` so callers only compare runs under identical conditions
+
 ### Harness Engineering (autonomous, optional)
 
 A separate, more autonomous lane than the `/spec-*` flow above. **Prerequisite:** run **spec-rules-init** and **spec-workflow-init** first — harness consumes `docs/coding-rules.md`, `docs/review_rules.md`, and `docs/issue-to-pr-workflow.md` as the rulebook its autonomous agents obey. Where `/spec-*` keeps a human in the loop task-by-task, harness drives whole sprints on its own inside human-set boundaries.
 
-17. **harness-init** installs the control loop: hears environment settings once, then generates Planner/Generator/Evaluator sub-agents, hooks, guard scripts, and the `.harness/` resilience tree. Run once per project.
+18. **harness-init** installs the control loop: hears environment settings once, then generates Planner/Generator/Evaluator sub-agents, hooks, guard scripts, and the `.harness/` resilience tree. Run once per project.
 
-18. **harness-plan** plans an epic: drafts `product-spec.md`, derives `roadmap.md` with sprint decomposition/bundling, and emits one tracker Issue per sprint. The last human-in-the-loop step before autonomous execution.
+19. **harness-plan** plans an epic: drafts `product-spec.md`, derives `roadmap.md` with sprint decomposition/bundling, and emits one tracker Issue per sprint. The last human-in-the-loop step before autonomous execution.
 
-19. **harness-loop** runs the GAN control loop: per sprint it negotiates the contract, iterates Generator ⇄ Evaluator to rubric convergence (or a Principal Skinner stop), checkpoints every iteration (`progress.md` + `_state.json` + git + `metrics.jsonl`), and opens the PR. Modes: interactive / continuous / autonomous-ralph / scheduled.
+20. **harness-loop** runs the GAN control loop: per sprint it negotiates the contract, iterates Generator ⇄ Evaluator to rubric convergence (or a Principal Skinner stop), checkpoints every iteration (`progress.md` + `_state.json` + git + `metrics.jsonl`), and opens the PR. Modes: interactive / continuous / autonomous-ralph / scheduled.
 
 ## Compatibility
 
