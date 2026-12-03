@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+unset AGENT_DELEGATE_HOST CLAUDECODE CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED CODEX_HOME \
+  ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_CLI ANTIGRAVITY_LS_ADDRESS
+
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$(cd "$TEST_DIR/.." && pwd)/agent-delegate.sh"
 HARNESS="$TEST_DIR/heartbeat_harness.sh"
@@ -9,6 +12,14 @@ QUALITY_CONTRACT="$TEST_DIR/check_skill_quality_contract.sh"
 STUB_DIR="$TEST_DIR/stubs"
 JSON_TOOL="$(cd "$TEST_DIR/.." && pwd)/json-tool.mjs"
 if command -v cygpath >/dev/null 2>&1; then JSON_TOOL="$(cygpath -m "$JSON_TOOL")"; fi
+if command -v node >/dev/null 2>&1; then
+  NODE_EXEC_PATH="$(node -p 'process.execPath' 2>/dev/null || true)"
+  if [ -n "$NODE_EXEC_PATH" ]; then
+    if command -v cygpath >/dev/null 2>&1; then NODE_EXEC_PATH="$(cygpath -u "$NODE_EXEC_PATH")"; fi
+    PATH="$(dirname "$NODE_EXEC_PATH"):$PATH"
+    export PATH
+  fi
+fi
 json_tool() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' node "$JSON_TOOL" "$@"; }
 json_file() { local file="$1"; shift; [ -f "$file" ] && [ -r "$file" ] || return 2; json_tool "$@" < "$file"; }
 FIXTURE_DIR="$TEST_DIR/fixtures"
@@ -121,12 +132,12 @@ dry_validate_case() {
   case "$kind" in suite|meta) : ;; *) die "$case_name has invalid kind: $kind" ;; esac
   [ -n "$expected" ] || die "$case_name has no expected artifact"
   [ -f "$FIXTURE_DIR/$fixture" ] || die "$case_name fixture does not exist: $fixture"
-  /bin/bash -n "$SCRIPT" "$HARNESS" "$QUALITY" "$QUALITY_CONTRACT" "$TEST_DIR/run_tests.sh" "$STUB_DIR/codex" "$STUB_DIR/claude"
+  /bin/bash -n "$SCRIPT" "$HARNESS" "$QUALITY" "$QUALITY_CONTRACT" "$TEST_DIR/run_tests.sh" "$STUB_DIR/codex" "$STUB_DIR/claude" "$STUB_DIR/agy"
   if grep -En '(^|[[:space:]])sleep([[:space:]]|$)|https?://|(^|[[:space:]])(curl|wget)([[:space:]]|$)' \
-      "$HARNESS" "$QUALITY_CONTRACT" "$STUB_DIR/codex" "$STUB_DIR/claude" >/dev/null; then
+      "$HARNESS" "$QUALITY_CONTRACT" "$STUB_DIR/codex" "$STUB_DIR/claude" "$STUB_DIR/agy" >/dev/null; then
     die "$case_name depends on sleep, network, or a real peer"
   fi
-  [ -x "$HARNESS" ] && [ -x "$QUALITY" ] && [ -x "$QUALITY_CONTRACT" ] && [ -x "$STUB_DIR/codex" ] && [ -x "$STUB_DIR/claude" ] ||
+  [ -x "$HARNESS" ] && [ -x "$QUALITY" ] && [ -x "$QUALITY_CONTRACT" ] && [ -x "$STUB_DIR/codex" ] && [ -x "$STUB_DIR/claude" ] && [ -x "$STUB_DIR/agy" ] ||
     die "$case_name requires executable harness/checker/stubs"
   printf 'DRY_RUN_OK\t%s\t%s\t%s\n' "$case_name" "$fixture" "$expected"
 }
@@ -1059,7 +1070,7 @@ check_peer_command_fixture() {
     [ "$got" = "$expected" ] || return 1
     count=$((count + 1))
   done < "$file"
-  [ "$count" -eq 17 ]
+  [ "$count" -eq 22 ]
 }
 
 case_run_ownership_force_resume() {
@@ -1133,6 +1144,13 @@ case_run_ownership_force_resume() {
   resumed_run="$(json_file "$dir/resumed-report.json" -r 'd?.meta?.run_id')"
   [ "$prior_run" != "$resumed_run" ]
   json_file "$dir/resumed-report.json" -e --arg run "$resumed_run" 'eq(d?.meta?.run_id, $.run) && eq(d?.meta?.resumed, true) && eq(d?.thread_id, "stub-claude-session")' >/dev/null
+
+  run_sync "$dir" resumed-agy agy delegate done
+  prior_run="$(json_file "$dir/resumed-agy-report.json" -r 'd?.meta?.run_id')"
+  run_sync "$dir" resumed-agy agy delegate done '--resume stub-agy-conversation'
+  resumed_run="$(json_file "$dir/resumed-agy-report.json" -r 'd?.meta?.run_id')"
+  [ "$prior_run" != "$resumed_run" ]
+  json_file "$dir/resumed-agy-report.json" -e --arg run "$resumed_run" 'eq(d?.meta?.run_id, $.run) && eq(d?.meta?.resumed, true) && eq(d?.thread_id, "stub-agy-conversation")' >/dev/null
   rm -rf "$dir"
 
   raw="$(new_work_dir)"; mkdir -p "$raw/force" "$raw/resume"
@@ -1171,10 +1189,10 @@ case_run_ownership_force_resume() {
 
 case_heartbeat_testmode_both_directions() {
   local dir result target rc
-  for target in claude codex; do
+  for target in claude codex agy; do
     dir="$(new_work_dir)"; result="$(run_harness "$dir" "$1-$target" "$target" done)"
     check_harness_positive_and_negative "$result" 2 done
-    json_file "$result" -e --arg target "$target" 'eq(d?.target, $.target) && (((eq($.target, "claude") && eq(d?.direction, "codex->claude")) || (eq($.target, "codex") && eq(d?.direction, "claude->codex"))))' >/dev/null
+    json_file "$result" -e --arg target "$target" 'eq(d?.target, $.target) && (((eq($.target, "claude") && eq(d?.direction, "codex->claude")) || (eq($.target, "codex") && eq(d?.direction, "claude->codex")) || (eq($.target, "agy") && eq(d?.direction, "claude->agy"))))' >/dev/null
     rm -rf "$dir"
   done
   dir="$(new_work_dir)"; printf 'prompt\n' > "$dir/prompt.md"
@@ -1182,6 +1200,11 @@ case_heartbeat_testmode_both_directions() {
   [ "$rc" -eq 2 ] && [ ! -e "$dir/sync-owner.json" ] && [ ! -e "$dir/sync-heartbeat.json" ]
   ! find "$dir" -maxdepth 1 -name 'sync-report.candidate.*.json' -print -quit | grep -q .
   AGENT_DELEGATE_TEST_MODE=1 bash "$SCRIPT" --mode delegate --prompt-file "$dir/prompt.md" --out-dir "$dir" --label plan --target claude | grep -q '^TESTMODE '
+  ANTIGRAVITY_CONVERSATION_ID=test-conv AGENT_DELEGATE_TEST_MODE=1 bash "$SCRIPT" --mode delegate --prompt-file "$dir/prompt.md" --out-dir "$dir" --label agy-default | grep -q 'direction=agy->codex target=codex'
+  AGENT_DELEGATE_HOST=agy AGENT_DELEGATE_TEST_MODE=1 bash "$SCRIPT" --mode delegate --prompt-file "$dir/prompt.md" --out-dir "$dir" --label agy-host | grep -q 'direction=agy->codex target=codex'
+  ANTIGRAVITY_CONVERSATION_ID=test-conv AGENT_DELEGATE_TEST_MODE=1 bash "$SCRIPT" --mode delegate --prompt-file "$dir/prompt.md" --out-dir "$dir" --label agy-to-claude --target claude | grep -q 'direction=agy->claude target=claude'
+  CLAUDECODE=1 AGENT_DELEGATE_TEST_MODE=1 bash "$SCRIPT" --mode delegate --prompt-file "$dir/prompt.md" --out-dir "$dir" --label claude-to-agy --target agy | grep -q 'direction=claude->agy target=agy'
+  CODEX_SANDBOX=seatbelt AGENT_DELEGATE_TEST_MODE=1 bash "$SCRIPT" --mode delegate --prompt-file "$dir/prompt.md" --out-dir "$dir" --label codex-to-agy --target agy | grep -q 'direction=codex->agy target=agy'
   [ ! -e "$dir/plan-owner.json" ]; rm -rf "$dir"
 }
 
@@ -1839,10 +1862,10 @@ check_compatibility_fixture() {
     count=$((count + 1))
     [ -n "$id" ] && [ -n "$ref" ] && [ -n "$artifact" ] || return 1
     case "$expected_exit" in 0|2) : ;; *) return 1 ;; esac
-    case "$target" in codex|claude) : ;; *) return 1 ;; esac
+    case "$target" in codex|claude|agy) : ;; *) return 1 ;; esac
     git -C "$REPO_ROOT" cat-file -e "origin/main:$path" 2>/dev/null || return 1
   done < "$file"
-  [ "$count" -eq 14 ]
+  [ "$count" -eq 15 ]
 }
 
 process_group_of() {
@@ -2139,12 +2162,26 @@ case_clean_checkout_compatibility() {
   [ "$rc" -eq 2 ]
   printf 'prompt\n' > "$dir/plan-prompt.md"
   AGENT_DELEGATE_TEST_MODE=1 bash "$SCRIPT" --mode delegate --prompt-file "$dir/plan-prompt.md" --out-dir "$dir" --label plan --target codex --sandbox read-only | grep -q 'target=codex sandbox=read-only'
+  AGENT_DELEGATE_TEST_MODE=1 bash "$SCRIPT" --mode delegate --prompt-file "$dir/plan-prompt.md" --out-dir "$dir" --label plan-agy-full --target agy --sandbox full-access | grep -q -- '--dangerously-skip-permissions'
+  AGENT_DELEGATE_TEST_MODE=1 bash "$SCRIPT" --mode delegate --prompt-file "$dir/plan-prompt.md" --out-dir "$dir" --label plan-agy-ws --target agy --sandbox workspace-write | grep -q -- '--mode accept-edits --sandbox'
+  AGENT_DELEGATE_TEST_MODE=1 bash "$SCRIPT" --mode review --prompt-file "$dir/plan-prompt.md" --out-dir "$dir" --label plan-agy-ro --target agy | grep -q -- 'write_file(\*)'
   run_sync "$dir" claude-done claude delegate done
   run_sync "$dir" claude-blocked claude delegate blocked
   json_file "$dir/claude-blocked-report.json" -e 'eq(d?.status, "blocked") && eq((type(d?.blocker)), "string") && eq((type(d?.blocker_category)), "string")' >/dev/null
   run_sync "$dir" review claude review done
   [ -f "$dir/review-review.md" ]
   run_sync "$dir" codex-done codex delegate done
+  run_sync "$dir" agy-done agy delegate done
+  json_file "$dir/agy-done-report.json" -e 'eq(d?.status, "done") && eq(d?.thread_id, "stub-agy-conversation") && eq(d?.summary, "stub agy completed")' >/dev/null
+  [ "$(cat "$dir/agy-done-last.txt")" = 'stub agy completed' ]
+  run_sync "$dir" agy-blocked agy delegate blocked
+  json_file "$dir/agy-blocked-report.json" -e 'eq(d?.status, "blocked") && eq((type(d?.blocker)), "string")' >/dev/null
+  run_sync "$dir" agy-err-env agy delegate error-envelope
+  json_file "$dir/agy-err-env-report.json" -e 'eq(d?.status, "blocked") && d?.blocker.includes("stub agy envelope error")' >/dev/null
+  run_sync "$dir" agy-review agy review done
+  [ -f "$dir/agy-review-review.md" ]
+  run_sync "$dir" agy-malformed agy review malformed
+  json_file "$dir/agy-malformed-report.json" -e 'eq(d?.status, "blocked") && eq(d?.blocker_category, "malformed_output")' >/dev/null
   printf 'detached prompt\n' > "$dir/detach-prompt.md"
   PATH="$STUB_DIR:$PATH" bash "$SCRIPT" --mode delegate --prompt-file "$dir/detach-prompt.md" --out-dir "$dir" \
     --label detach --target claude --sandbox workspace-write --detach > "$dir/detach-launch.out" 2> "$dir/detach-launch.err"

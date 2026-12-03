@@ -25,10 +25,10 @@ command-line argument, to avoid escaping and length limits.
 | `--prompt-file <path>` | yes | — | File whose contents are fed to the peer on stdin |
 | `--out-dir <path>` | yes | — | Directory for all artifacts (report, logs, review file) |
 | `--label <slug>` | no | `<mode>-<epoch>` | Prefix for every artifact filename |
-| `--target <codex\|claude>` | no | auto-detected | Which peer CLI to drive (see Target Resolution) |
+| `--target <codex\|claude\|agy>` | no | auto-detected | Which peer CLI to drive (see Target Resolution) |
 | `--resume <thread_id>` | no | — | Continue a prior session (see Resume) |
 | `--model <name>` | no | CLI default | Model passed to the peer (ignored on codex resume) |
-| `--effort <level>` | no | — | Reasoning effort; codex only, ignored on codex resume |
+| `--effort <level>` | no | — | Reasoning effort; codex and agy, ignored on codex resume |
 | `--sandbox <stage>` | no | `full-access` | `full-access` / `workspace-write` / `read-only`; ignored in review mode (always read-only) |
 | `--review-output <path>` | no | `<out-dir>/<label>-review.md` | Where the generated review file is written (review mode) |
 | `--detach` | no | off | Run detached and return immediately (see Detach) |
@@ -59,43 +59,53 @@ exist yet.
 
 ## Target resolution
 
-The script drives the *other* agent's CLI. It decides which one in this order:
+The script drives a peer agent CLI (`codex`, `claude`, or `agy`). It decides
+which one in this order:
 
-1. `--target <codex|claude>` if given.
-2. `AGENT_DELEGATE_HOST` env (`claude` → target codex, `codex` → target claude).
+1. `--target <codex|claude|agy>` if given.
+2. `AGENT_DELEGATE_HOST` env (`claude` → target codex, `codex` → target claude, `agy` → target codex).
 3. `CLAUDECODE` env set → running under Claude Code → target **codex**.
 4. A Codex runtime marker (`CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED`, or `CODEX_HOME`) → target **claude**.
-5. Otherwise: exit 2 asking for `--target`.
+5. An Antigravity CLI runtime marker (`ANTIGRAVITY_CONVERSATION_ID`, `ANTIGRAVITY_CLI`, or `ANTIGRAVITY_LS_ADDRESS`) → target **codex**.
+6. Otherwise: exit 2 asking for `--target`.
 
-The resolved direction (`claude->codex` or `codex->claude`) is recorded in
+The resolved direction (`<host>-><target>`, e.g. `claude->codex`,
+`codex->claude`, `agy->codex`, `claude->agy`, `codex->agy`, or `agy->claude`;
+when `--target` is passed with no detectable host environment, fallback values
+are `claude->codex`, `codex->claude`, and `claude->agy`) is recorded in
 `report.json` under `meta.direction`.
 
 **Nested-chain caveat.** In an agent chain (e.g. Claude Code → `codex exec` →
-this script), the parent's `CLAUDECODE` / `CODEX_*` variables are inherited by
-the child shell, so env-based self-detection is unreliable. **Programmatic
-callers (other skills, pipelines) must always pass `--target` explicitly.**
-Self-detection is a convenience for single-agent interactive use only.
+this script), the parent's `CLAUDECODE` / `CODEX_*` / `ANTIGRAVITY_*` variables
+are inherited by the child shell, so env-based self-detection is unreliable.
+**Programmatic callers (other skills, pipelines) must always pass `--target`
+explicitly.** Self-detection is a convenience for single-agent interactive use
+only.
 
-Measured runtime markers (2026-07-03, codex-cli 0.142.5): a Codex exec shell has
-`CODEX_SANDBOX` (e.g. `seatbelt`), `CODEX_SANDBOX_NETWORK_DISABLED=1`, and
-`CODEX_THREAD_ID` injected into its environment.
+Measured runtime markers: a Codex exec shell injects `CODEX_SANDBOX` (e.g.
+`seatbelt`), `CODEX_SANDBOX_NETWORK_DISABLED=1`, and `CODEX_THREAD_ID`; an
+Antigravity CLI shell injects `ANTIGRAVITY_CONVERSATION_ID` and
+`ANTIGRAVITY_LS_ADDRESS`.
 
 ## Sandbox stages
 
 Priority: `--sandbox` flag > `AGENT_DELEGATE_SANDBOX` env > default `full-access`.
 Review mode ignores all of this and is always `read-only`.
 
-| Stage | codex exec | claude -p |
-|---|---|---|
-| `full-access` | `--sandbox danger-full-access` | `--permission-mode bypassPermissions` |
-| `workspace-write` | `--sandbox workspace-write` | `--permission-mode acceptEdits` |
-| `read-only` | `--sandbox read-only` | `--permission-mode plan` + `--disallowedTools Write,Edit,NotebookEdit,Bash` |
+| Stage | codex exec | claude -p | agy (stream-json) |
+|---|---|---|---|
+| `full-access` | `--sandbox danger-full-access` | `--permission-mode bypassPermissions` | `--dangerously-skip-permissions` |
+| `workspace-write` | `--sandbox workspace-write` | `--permission-mode acceptEdits` | `--mode accept-edits --sandbox --settings '{"toolPermission":"proceed-in-sandbox"}'` |
+| `read-only` | `--sandbox read-only` | `--permission-mode plan` + `--disallowedTools Write,Edit,NotebookEdit,Bash` | `--sandbox --settings '{"agentMode":"","toolPermission":"request-review","permissions":{"allow":["read_file(*)"],"deny":["write_file(*)","command(*)","mcp(*)","execute_url(*)"]}}'` |
 
 **Guarantee levels differ by direction.** For the codex direction, `read-only`
-is a kernel-level filesystem sandbox. For the claude direction, `plan` is a
-policy-level control and the disallowed tools are an application-level block —
-there is no OS-enforced write barrier. Treat codex `read-only` as a hard
-guarantee and claude `read-only` as best-effort policy.
+is a kernel-level filesystem sandbox. For the claude and agy directions,
+`read-only` enforces policy- and permission-level tool blocks (`plan` +
+disallowed tools on claude; explicit `write_file(*)`, `command(*)`, `mcp(*)`,
+and `execute_url(*)` deny rules on agy rather than `--mode plan`, because agy
+`plan` mode drafts an interactive plan artifact instead of returning a direct
+review response). Treat codex `read-only` as a hard guarantee and claude / agy
+`read-only` as best-effort policy.
 
 ## report.json schema
 
@@ -123,7 +133,7 @@ process state described below while waiting.
   "meta": {
     "run_id": "uuid or nanosecond timestamp",
     "mode": "delegate | review",
-    "direction": "claude->codex | codex->claude",
+    "direction": "claude->codex | codex->claude | agy->codex | ...",
     "sandbox": "full-access | workspace-write | read-only",
     "model": "gpt-5.4 | null",
     "resumed": false,
@@ -222,7 +232,7 @@ more than 90 seconds old.
   "monitor_pid": 202,
   "started_at": "2026-07-14T00:00:00Z",
   "last_beat": "2026-07-14T00:00:30Z",
-  "target": "codex | claude",
+  "target": "codex | claude | agy",
   "mode": "delegate | review",
   "report_path": "/absolute/out/label-report.json"
 }
@@ -289,9 +299,9 @@ unknown or mismatched content is retained and diagnosed rather than removed.
 During a `--force` takeover of a stale detached owner, the reaper stops the old
 monitor process group before removing its owner record. It signals the group
 only when the stored monitor PID differs from the current process group and the
-group still contains an `agent-delegate`, `codex`, or `claude` process. The
-reaper sends `TERM`, waits up to one second, then sends `KILL` if the group still
-exists. The terminal report and terminal heartbeat are retained.
+group still contains an `agent-delegate`, `codex`, `claude`, or `agy` process.
+The reaper sends `TERM`, waits up to one second, then sends `KILL` if the group
+still exists. The terminal report and terminal heartbeat are retained.
 
 If the stale reaper cannot acquire the owner lock within its timeout, the new
 launch exits 2 before starting a peer and does not write `report.json`.
@@ -334,7 +344,9 @@ launch exits 2 before starting a peer and does not write `report.json`.
 
 - `thread_id` source: codex = the `thread.started` event's `.thread_id` only
   (later events carry `item_*` ids and are ignored); claude = `.session_id` from
-  the result JSON. On failure to capture, `thread_id` is `"unknown"`.
+  the result JSON; agy = `.conversation_id` / `.result.conversation_id` from the
+  `stream-json` events (resumed via `--conversation <thread_id>`). On failure to
+  capture, `thread_id` is `"unknown"`.
 - `--resume unknown` → exit 2.
 - codex resume uses `codex exec resume <id> --json --output-last-message <file>`
   only. It does **not** accept `--sandbox`, `--model`, or `-c` (reasoning
@@ -470,7 +482,7 @@ mode switch inside the script.
 | Variable | Effect |
 |---|---|
 | `AGENT_DELEGATE_SANDBOX` | Default sandbox stage when `--sandbox` is omitted |
-| `AGENT_DELEGATE_HOST` | Force host side (`claude`/`codex`) for target resolution |
+| `AGENT_DELEGATE_HOST` | Force host side (`claude`/`codex`/`agy`) for target resolution |
 | `AGENT_DELEGATE_REVIEW_LANG` | `ja` selects the Japanese review template |
 | `AGENT_DELEGATE_TEST_MODE` | `1` = resolve arguments, print the plan line, and exit 0 without launching any CLI; `heartbeat` = exercise detached handoff, owner, heartbeat, and terminal publication with the tracked harness and no peer CLI |
 
@@ -481,10 +493,12 @@ precondition errors (all exit 2):
 
 - `missing --mode` / `missing --prompt-file` / `missing --out-dir`
 - `invalid --mode '<x>' (expected delegate|review)`
-- `invalid --target '<x>' (expected codex|claude)`
-- `cannot self-detect host CLI; pass --target <codex|claude> (or set AGENT_DELEGATE_HOST)`
+- `invalid --target '<x>' (expected codex|claude|agy)`
+- `cannot self-detect host CLI; pass --target <codex|claude|agy> (or set AGENT_DELEGATE_HOST)`
 - `prompt file not found: <path>`
 - `codex CLI not found; install Codex CLI and ensure 'codex' is on PATH`
+- `claude CLI not found; install Claude Code and ensure 'claude' is on PATH`
+- `agy CLI not found; install Antigravity CLI and ensure 'agy' is on PATH`
 - `codex workspace trust_level must be 'trusted' (workspace=<dir>, found=<level>)`
 - `cannot resume: thread_id is 'unknown' ...`
 - `resume sandbox mismatch: session was created with '<a>' but '<b>' was requested; ...`

@@ -26,7 +26,7 @@ Reusable AI agent skills for specification-driven and autonomous (harness) devel
 | [cmux-delegate](skills/cmux-delegate/) | Delegate a task to another AI agent in a separate cmux pane or workspace |
 | [cmux-second-opinion](skills/cmux-second-opinion/) | Get an independent code or spec review from a different AI agent via cmux |
 | [session-coordination](skills/session-coordination/) | Claude Code and Codex can split development work and consult each other directly. Choose either one to coordinate assignments and serve as your main point of contact. |
-| [agent-delegate](skills/agent-delegate/) | Delegate a task to, or get an adversarial review from, the other AI agent headlessly (no cmux); returns a parseable report.json |
+| [agent-delegate](skills/agent-delegate/) | Delegate a task to, or get an adversarial review from, another AI agent CLI (Claude Code, Codex, or Antigravity `agy`) headlessly (no cmux); returns a parseable report.json |
 | [magi](skills/magi/) | Put a question to three independent LLM CLIs from different vendors and return a tallied verdict or a cross-checked research report, with a matrix of who said what |
 | [skill-suggest](skills/skill-suggest/) | Auto-detect project tech stack and suggest optimal skills from skills.sh registry |
 | [ja-humanizer](skills/ja-humanizer/) | Draft and revise Japanese with the writer's voice, usage-aware wording and document-specific checks; review internally before returning prose |
@@ -291,7 +291,7 @@ npx skills add anyoneanderson/agent-skills --skill harness-loop -g -y
 
 ### Cross-Agent Delegation (no cmux required)
 
-12. **agent-delegate** hands a task to the other agent (Claude Code ⇄ Codex) headlessly, or gets an adversarial review from it:
+12. **agent-delegate** hands a task to another agent CLI (Claude Code, Codex, or Antigravity `agy`) headlessly, or gets an adversarial review from it:
     - `--mode delegate` executes a task on the peer CLI; `--mode review` gets a read-only adversarial review
     - Returns a machine-readable `report.json` (the final stdout line remains its path; detached launches also print the expected run id)
     - Writing delegates use explicit `--detach` by default; synchronous execution is limited to read-only work with a concrete 5-minute bound

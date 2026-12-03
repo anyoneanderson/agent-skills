@@ -2,6 +2,7 @@ case_id	contract_path	contract_ref	mode	target	sandbox	stub_mode	expected_exit	e
 argument-validation	skills/agent-delegate/references/contract.md	CLI validation	delegate	claude	workspace-write	done	2	none	stderr
 target-claude	skills/agent-delegate/references/contract.md	Target resolution	delegate	claude	workspace-write	done	0	done	report
 target-codex	skills/agent-delegate/references/contract.md	Target resolution	delegate	codex	workspace-write	done	0	done	report
+target-agy	skills/agent-delegate/references/contract.md	Target resolution	delegate	agy	workspace-write	done	0	done	report
 sandbox-readonly	skills/agent-delegate/references/contract.md	Sandbox mapping	delegate	codex	read-only	done	0	done	stub-call-log
 report-schema	skills/agent-delegate/references/contract.md	Report contract	delegate	claude	workspace-write	done	0	done	report
 atomic-report	skills/agent-delegate/references/contract.md	Atomic publication	delegate	claude	workspace-write	done	0	done	no-report-temp

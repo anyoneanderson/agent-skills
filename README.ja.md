@@ -26,7 +26,7 @@
 | [cmux-delegate](skills/cmux-delegate/) | 別のcmuxペインまたはワークスペースでAIエージェントにタスクを委任 |
 | [cmux-second-opinion](skills/cmux-second-opinion/) | cmux経由で別AIエージェントにコードや仕様書の独立レビューを依頼 |
 | [session-coordination](skills/session-coordination/) | Claude Code と Codex が直接相談しながら開発を分担できる。どちらかを指揮役にして作業の割り振りを任せ、ユーザーは主にその指揮役とやり取りする。 |
-| [agent-delegate](skills/agent-delegate/) | もう一方のAIエージェントにタスク委譲や敵対的レビューをヘッドレスで依頼（cmux不要）。解析可能なreport.jsonを返す |
+| [agent-delegate](skills/agent-delegate/) | 別のAIエージェントCLI（Claude Code・Codex・Antigravity `agy`）にタスク委譲や敵対的レビューをヘッドレスで依頼（cmux不要）。解析可能なreport.jsonを返す |
 | [magi](skills/magi/) | 系統の異なる3つのLLM CLIへ同じ問いを独立に送り、採決結果または裏取り済みの調査レポートを、どの賢者が何を答えたかのマトリクスつきで返す |
 | [skill-suggest](skills/skill-suggest/) | プロジェクトの技術スタックを自動解析し、skills.shレジストリから最適なスキルを提案・インストール |
 | [ja-humanizer](skills/ja-humanizer/) | 本人の文体見本、語の用法、文書別の規則に沿って日本語を書く・直す。提出前に内部で検査し、完成稿を返す |
@@ -293,7 +293,7 @@ npx skills add anyoneanderson/agent-skills --skill harness-loop -g -y
 
 ### エージェント間委譲（cmux 不要）
 
-13. **agent-delegate** がもう一方のエージェント（Claude Code ⇄ Codex）へのタスク委譲・敵対的レビューをヘッドレスで実行:
+13. **agent-delegate** が別のエージェントCLI（Claude Code・Codex・Antigravity `agy`）へのタスク委譲と敵対的レビューをヘッドレスで実行:
     - `--mode delegate` は peer CLI でタスクを実行、`--mode review` は read-only の敵対的レビュー
     - 機械可読な `report.json` を返す（stdout の最終行は従来どおりそのパス。detach 起動では expected run id も出力）
     - 書き込みを伴う delegate は明示的な `--detach` を既定とし、同期実行は5分以内という具体的根拠がある read-only 作業に限る

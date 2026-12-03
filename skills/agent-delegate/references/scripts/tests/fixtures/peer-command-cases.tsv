@@ -12,7 +12,12 @@ self-worker	bash /x/agent-delegate.sh --_worker	match
 windows-codex-exe-upper	C:\Tools\codex.EXE exec --json	match
 windows-claude-exe-mixed	C:\Tools\Claude.Exe -p	match
 packaged-cli-js-mixed	node C:\NPM\@anthropic-ai\Claude-Code\CLI.js -p	match
+posix-agy	/Users/dev/.local/bin/agy --input-format stream-json	match
+bare-agy	agy	match
+windows-agy-exe	C:\Tools\agy.EXE --input-format stream-json	match
 plain-shell	/usr/bin/bash	no-match
 unrelated-sleep	/usr/bin/sleep 30	no-match
 name-prefix-only	/usr/bin/codexother	no-match
 name-suffix-only	myclaude --x	no-match
+name-prefix-agy	/usr/bin/agyness	no-match
+name-suffix-agy	myagy --x	no-match

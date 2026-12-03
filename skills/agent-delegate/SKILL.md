@@ -1,24 +1,24 @@
 ---
 name: agent-delegate
 description: |
-  Delegate a task to, or get an adversarial review from, the other AI agent
-  (Codex from Claude Code, or Claude Code from Codex) via a headless CLI call —
-  no cmux required. Returns a normalized report.json the caller can parse.
-  Use for task hand-off, code/spec review, and second opinions in environments
-  without cmux.
+  Delegate a task to, or get an adversarial review from, another AI agent CLI
+  (Claude Code, Codex, or Antigravity `agy`) via a headless CLI call — no cmux
+  required. Returns a normalized report.json the caller can parse. Use for task
+  hand-off, code/spec review, and second opinions in environments without cmux.
 
-  English triggers: "delegate to Codex", "have Codex review this", "second opinion without cmux", "run this on the other agent"
-  日本語トリガー: 「Codex に投げて」「Codex にレビューさせて」「セカンドオピニオン」「もう一方のエージェントで実行して」
+  English triggers: "delegate to Codex", "delegate to agy", "have Codex review this", "have agy review this", "second opinion without cmux", "run this on the other agent"
+  日本語トリガー: 「Codex に投げて」「agy に投げて」「Codex にレビューさせて」「agy にレビューさせて」「セカンドオピニオン」「もう一方のエージェントで実行して」
   Slash command: /agent-delegate
 license: MIT
 ---
 
 # agent-delegate — Headless Delegation and Review Between Agents
 
-Hand a task to the other agent, or get an independent adversarial review, by
-calling its CLI headlessly. This is the cmux-free counterpart to cmux-delegate
-and cmux-second-opinion: it needs only a git repository and the peer CLI
-installed, and it returns a machine-readable `report.json`.
+Hand a task to another agent CLI (`codex`, `claude`, or `agy`), or get an
+independent adversarial review, by calling its CLI headlessly. This is the
+cmux-free counterpart to cmux-delegate and cmux-second-opinion: it needs only a
+git repository and the target peer CLI installed, and it returns a
+machine-readable `report.json`.
 
 The runnable interface is `references/scripts/agent-delegate.sh`. Its full
 argument and output contract is in [references/contract.md](references/contract.md)
@@ -35,16 +35,19 @@ script directly; this SKILL.md is the interactive entry point for humans.
 ## Prerequisites
 
 - Run inside a **git repository** (touchedFiles measurement degrades outside one).
-- The **peer CLI must be installed**: `codex` when running under Claude Code,
-  `claude` when running under Codex.
+- The **peer CLI must be installed**: by default `codex` when running under
+  Claude Code or Antigravity (`agy`), `claude` when running under Codex, or
+  whichever CLI `--target <codex|claude|agy>` selects.
 - Codex direction only: the workspace must be **trusted** in `~/.codex/config.toml`.
   The script stops with exit 2 and instructions if it is not.
 - **node** (18 or later) must be on `PATH`. The script reads and writes its JSON
   records through `references/scripts/json-tool.mjs`; no other JSON tool is needed,
   so it also runs in Git Bash on Windows.
 
-The script self-detects the host agent. If it cannot (neither `CLAUDECODE` nor a
-Codex runtime marker is set), pass `--target <codex|claude>` explicitly.
+The script self-detects the host agent (`CLAUDECODE` → `codex`, `CODEX_*` →
+`claude`, `ANTIGRAVITY_*` → `codex`). To target a specific peer (for example
+`--target agy` from Claude Code or Codex, or `--target claude` from `agy`), or
+when no host marker is set, pass `--target <codex|claude|agy>` explicitly.
 
 ## Request Type Detection
 
@@ -52,8 +55,8 @@ Determine what the user wants from their phrasing:
 
 | User input pattern | Mode |
 |---|---|
-| "delegate this", "have Codex do X", "Codex に実装させて", "投げて" | `delegate` |
-| "review this", "second opinion", "レビューさせて", "セカンドオピニオン" | `review` |
+| "delegate this", "have Codex/Claude/agy do X", "Codex に実装させて", "agy に投げて", "投げて" | `delegate` |
+| "review this", "second opinion", "レビューさせて", "agy にレビューさせて", "セカンドオピニオン" | `review` |
 | *(ambiguous)* | Ask with AskUserQuestion |
 
 When ambiguous, ask with bilingual options:
