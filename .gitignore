@@ -25,3 +25,6 @@ handover.md
 
 # Windows crash dumps
 *.stackdump
+
+__pycache__/
+*.pyc
