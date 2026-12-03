@@ -24,10 +24,10 @@ agent-delegate.sh --mode <delegate|review> --prompt-file <path> --out-dir <path>
 | `--prompt-file <path>` | ○ | — | stdin として相手に渡すファイル |
 | `--out-dir <path>` | ○ | — | 成果物（report・ログ・レビューファイル）の出力先 |
 | `--label <slug>` | — | `<mode>-<epoch>` | 成果物ファイル名の接頭辞 |
-| `--target <codex\|claude>` | — | 自動判定 | 起動する相手 CLI（下記「ターゲット解決」） |
+| `--target <codex\|claude\|agy>` | — | 自動判定 | 起動する相手 CLI（下記「ターゲット解決」） |
 | `--resume <thread_id>` | — | — | 前セッションを継続（下記「resume」） |
 | `--model <name>` | — | CLI 既定 | 相手に渡すモデル（codex resume では無視） |
-| `--effort <level>` | — | — | 推論の effort。codex のみ。codex resume では無視 |
+| `--effort <level>` | — | — | 推論の effort。codex と agy で有効（codex resume では無視） |
 | `--sandbox <stage>` | — | `full-access` | `full-access` / `workspace-write` / `read-only`。review では無視され常に read-only |
 | `--review-output <path>` | — | `<out-dir>/<label>-review.md` | 生成したレビューファイルの出力先（review モード） |
 | `--detach` | — | off | デタッチ実行して即座に戻る（下記「detach」） |
@@ -57,40 +57,37 @@ detach の呼び出し元は `run_id:` の値も expected run として保存し
 
 ## ターゲット解決
 
-スクリプトは *相手側* の CLI を起動する。順序は次のとおり:
+スクリプトは相手側の CLI（`codex`、`claude`、または `agy`）を起動する。順序は次のとおり:
 
-1. `--target <codex|claude>` が指定されていればそれ。
-2. `AGENT_DELEGATE_HOST` 環境変数（`claude` → ターゲット codex、`codex` → ターゲット claude）。
-3. `CLAUDECODE` が設定済み → Claude Code 配下 → ターゲット **codex**。
-4. Codex 実行時のマーカー（`CODEX_SANDBOX` / `CODEX_SANDBOX_NETWORK_DISABLED` / `CODEX_HOME`）→ ターゲット **claude**。
-5. いずれも該当しなければ exit 2 で `--target` を要求。
+1. `--target <codex|claude|agy>` が指定されていればそれを使う。
+2. `AGENT_DELEGATE_HOST` 環境変数（`claude` はターゲット `codex`、`codex` はターゲット `claude`、`agy` はターゲット `codex`）。
+3. `CLAUDECODE` が設定済みなら Claude Code 配下と判定し、ターゲットは **codex**。
+4. Codex 実行時のマーカー（`CODEX_SANDBOX` / `CODEX_SANDBOX_NETWORK_DISABLED` / `CODEX_HOME`）があればターゲットは **claude**。
+5. Antigravity CLI 実行時のマーカー（`ANTIGRAVITY_CONVERSATION_ID` / `ANTIGRAVITY_CLI` / `ANTIGRAVITY_LS_ADDRESS`）があればターゲットは **codex**。
+6. いずれも該当しなければ exit 2 で `--target` を要求。
 
-解決した方向（`claude->codex` / `codex->claude`）は `report.json` の `meta.direction` に記録される。
+解決した方向（`<host>-><target>`、例: `claude->codex`、`codex->claude`、`agy->codex`、`claude->agy`、`codex->agy`、`agy->claude`。ホスト環境変数がなく `--target` のみ指定した場合は `claude->codex`、`codex->claude`、`claude->agy`）は `report.json` の `meta.direction` に記録される。
 
-**入れ子連鎖の注意.** エージェント連鎖（例: Claude Code → `codex exec` → 本スクリプト）
-では、親の `CLAUDECODE` / `CODEX_*` が子シェルに継承されるため、環境変数による自己判定は
+**入れ子連鎖の注意.** エージェント連鎖（例: Claude Code から `codex exec` を経て本スクリプトを呼ぶ場合）
+では、親の `CLAUDECODE` / `CODEX_*` / `ANTIGRAVITY_*` が子シェルに継承されるため、環境変数による自己判定は
 信頼できない。**プログラム利用（他スキル・パイプラインからの呼び出し）では `--target` を
 必ず明示すること。** 自己判定は単一エージェントの対話利用向けの便宜にすぎない。
 
-実測のマーカー（2026-07-03、codex-cli 0.142.5）: Codex 実行シェルには
-`CODEX_SANDBOX`（例: `seatbelt`）/ `CODEX_SANDBOX_NETWORK_DISABLED=1` / `CODEX_THREAD_ID`
-が環境に注入される。
+実測のマーカー: Codex 実行シェルには `CODEX_SANDBOX`（例: `seatbelt`）/ `CODEX_SANDBOX_NETWORK_DISABLED=1` / `CODEX_THREAD_ID` が、Antigravity CLI の実行シェルには `ANTIGRAVITY_CONVERSATION_ID` と `ANTIGRAVITY_LS_ADDRESS` が環境に注入される。
 
 ## サンドボックス段階
 
 優先順位: `--sandbox` フラグ > `AGENT_DELEGATE_SANDBOX` 環境変数 > 既定 `full-access`。
 review モードはこれらを無視して常に `read-only`。
 
-| 段階 | codex exec | claude -p |
-|---|---|---|
-| `full-access` | `--sandbox danger-full-access` | `--permission-mode bypassPermissions` |
-| `workspace-write` | `--sandbox workspace-write` | `--permission-mode acceptEdits` |
-| `read-only` | `--sandbox read-only` | `--permission-mode plan` + `--disallowedTools Write,Edit,NotebookEdit,Bash` |
+| 段階 | codex exec | claude -p | agy (stream-json) |
+|---|---|---|---|
+| `full-access` | `--sandbox danger-full-access` | `--permission-mode bypassPermissions` | `--dangerously-skip-permissions` |
+| `workspace-write` | `--sandbox workspace-write` | `--permission-mode acceptEdits` | `--mode accept-edits --sandbox --settings '{"toolPermission":"proceed-in-sandbox"}'` |
+| `read-only` | `--sandbox read-only` | `--permission-mode plan` + `--disallowedTools Write,Edit,NotebookEdit,Bash` | `--sandbox --settings '{"agentMode":"","toolPermission":"request-review","permissions":{"allow":["read_file(*)"],"deny":["write_file(*)","command(*)","mcp(*)","execute_url(*)"]}}'` |
 
 **保証水準は方向で異なる。** codex 方向の `read-only` はカーネルレベルのファイルシステム
-サンドボックス。claude 方向の `plan` はポリシーレベルの制御で、ツール無効化もアプリケーション
-レベルのブロックであり、OS が強制する書き込み防止はない。codex `read-only` は強い保証、
-claude `read-only` はベストエフォートのポリシーとして扱うこと。
+サンドボックス。claude と agy の `read-only` はポリシーおよび権限設定によるツール拒否（claude は `plan` と書き込み系ツールの無効化、agy は `--mode plan` が計画確認プロンプトを返すため使わず、`write_file(*)`・`command(*)`・`mcp(*)`・`execute_url(*)` の拒否規則を設定）で制御する。codex `read-only` は強い保証、claude と agy の `read-only` はベストエフォートのポリシーとして扱うこと。
 
 ## report.json スキーマ
 
@@ -116,7 +113,7 @@ detach の実行中は `report.json` が存在しなくても失敗ではない�
   "meta": {
     "run_id": "uuid またはナノ秒タイムスタンプ",
     "mode": "delegate | review",
-    "direction": "claude->codex | codex->claude",
+    "direction": "claude->codex | codex->claude | agy->codex | ...",
     "sandbox": "full-access | workspace-write | read-only",
     "model": "gpt-5.4 | null",
     "resumed": false,
@@ -196,7 +193,7 @@ monitor は worker の実行中、30秒ごとに `<out-dir>/<label>-heartbeat.js
   "monitor_pid": 202,
   "started_at": "2026-07-14T00:00:00Z",
   "last_beat": "2026-07-14T00:00:30Z",
-  "target": "codex | claude",
+  "target": "codex | claude | agy",
   "mode": "delegate | review",
   "report_path": "/absolute/out/label-report.json"
 }
@@ -249,7 +246,7 @@ stale-reaper が削除できるのは、列挙済みの FIFO、一致する一�
 未知の項目や識別情報の不一致があれば handoff ディレクトリを残し、診断を出力する。
 
 stale な detach owner を `--force` で引き継ぐ場合、stale-reaper は owner を削除する前に旧 monitor のプロセスグループを停止する。
-保存済み monitor PID が現在のプロセスグループと異なり、旧プロセスグループに `agent-delegate`、`codex`、`claude` のいずれかが残っている場合に限り、プロセスグループへシグナルを送る。
+保存済み monitor PID が現在のプロセスグループと異なり、旧プロセスグループに `agent-delegate`、`codex`、`claude`、`agy` のいずれかが残っている場合に限り、プロセスグループへシグナルを送る。
 stale-reaper は `TERM` を送り、最大1秒待ってもプロセスグループが残っていれば `KILL` を送る。
 terminal report と terminal heartbeat は残す。
 
@@ -277,8 +274,8 @@ stale-reaper が期限内に owner lock を取得できない場合、新しい 
 `--resume <thread_id>` で前セッションを継続する。
 
 - `thread_id` の取得元: codex は `thread.started` イベントの `.thread_id` のみ（後続
-  イベントは `item_*` を返すため無視）。claude は結果 JSON の `.session_id`。取得失敗時は `"unknown"`。
-- `--resume unknown` → exit 2。
+  イベントは `item_*` を返すため無視）。claude は結果 JSON の `.session_id`。agy は `stream-json` イベントの `.conversation_id` / `.result.conversation_id`（再開時は `--conversation <thread_id>` を渡す）。取得失敗時は `"unknown"`。
+- `--resume unknown` は exit 2 で終了する。
 - codex resume は `codex exec resume <id> --json --output-last-message <file>` のみを使う。
   `--sandbox` / `--model` / `-c`（effort）は受け付けない（sandbox・model はセッション作成時に
   固定）。codex resume での `--effort` は警告つきで無視。
@@ -378,7 +375,7 @@ CLI の互換性は維持する。
 | 変数 | 効果 |
 |---|---|
 | `AGENT_DELEGATE_SANDBOX` | `--sandbox` 省略時の既定サンドボックス段階 |
-| `AGENT_DELEGATE_HOST` | ターゲット解決の host 側を強制（`claude`/`codex`） |
+| `AGENT_DELEGATE_HOST` | ターゲット解決の host 側を強制（`claude`/`codex`/`agy`） |
 | `AGENT_DELEGATE_REVIEW_LANG` | `ja` で日本語のレビューテンプレートを選択 |
 | `AGENT_DELEGATE_TEST_MODE` | `1` は CLI を起動せず引数を解決し plan 行を出力して exit 0。`heartbeat` は peer CLI を起動せず、追跡済み harness で detach handoff、owner、heartbeat、terminal publication を検証 |
 
@@ -388,10 +385,12 @@ CLI の互換性は維持する。
 
 - `missing --mode` / `missing --prompt-file` / `missing --out-dir`
 - `invalid --mode '<x>' (expected delegate|review)`
-- `invalid --target '<x>' (expected codex|claude)`
-- `cannot self-detect host CLI; pass --target <codex|claude> (or set AGENT_DELEGATE_HOST)`
+- `invalid --target '<x>' (expected codex|claude|agy)`
+- `cannot self-detect host CLI; pass --target <codex|claude|agy> (or set AGENT_DELEGATE_HOST)`
 - `prompt file not found: <path>`
 - `codex CLI not found; install Codex CLI and ensure 'codex' is on PATH`
+- `claude CLI not found; install Claude Code and ensure 'claude' is on PATH`
+- `agy CLI not found; install Antigravity CLI and ensure 'agy' is on PATH`
 - `codex workspace trust_level must be 'trusted' (workspace=<dir>, found=<level>)`
 - `cannot resume: thread_id is 'unknown' ...`
 - `resume sandbox mismatch: session was created with '<a>' but '<b>' was requested; ...`

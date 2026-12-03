@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+JSON_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/json-tool.mjs"
+if command -v cygpath >/dev/null 2>&1; then JSON_TOOL="$(cygpath -m "$JSON_TOOL")"; fi
+json_tool() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' node "$JSON_TOOL" "$@"; }
+
+conversation_id="stub-agy-conversation"
+previous=""
+for arg in "$@"; do
+  if [ "$previous" = --conversation ] || [ "$previous" = --resume ] || [ "$previous" = -r ]; then
+    conversation_id="$arg"
+  fi
+  previous="$arg"
+done
+
+raw_stdin="$(cat)"
+[ -z "${AGENT_DELEGATE_STUB_CALL_LOG:-}" ] || printf 'agy\t%s\n' "$*" >> "$AGENT_DELEGATE_STUB_CALL_LOG"
+
+if ! prompt="$(printf '%s' "$raw_stdin" | json_tool -r 'eq(d?.event, "user") && type(d.message?.content)==="string" ? d.message.content : EMPTY' 2>/dev/null)" || [ -z "$prompt" ]; then
+  printf 'stub agy invalid stream-json input\n' >&2
+  exit 2
+fi
+
+if [ -n "${AGENT_DELEGATE_STUB_BARRIER_DIR:-}" ]; then
+  printf '%s\n' "${BASHPID:-$$}" > "$AGENT_DELEGATE_STUB_BARRIER_DIR/agy.pid"
+  printf 'ready\n' > "$AGENT_DELEGATE_STUB_BARRIER_DIR/agy.ready"
+  IFS= read -r _ < "$AGENT_DELEGATE_STUB_BARRIER_DIR/release.fifo"
+fi
+
+touch_count="${AGENT_DELEGATE_STUB_TOUCH:-0}"
+i=1
+while [ "$i" -le "$touch_count" ]; do : > "touched-$i.txt"; i=$((i + 1)); done
+if [ -n "${AGENT_DELEGATE_STUB_STDERR_CHARS:-}" ]; then
+  printf '%*s\n' "$AGENT_DELEGATE_STUB_STDERR_CHARS" '' | tr ' ' e >&2
+fi
+
+case "${AGENT_DELEGATE_STUB_MODE:-done}" in
+  blocked)
+    printf 'stub agy failure\n' >&2
+    exit "${AGENT_DELEGATE_STUB_EXIT:-7}"
+    ;;
+  error-envelope)
+    json_tool -nc --arg cid "$conversation_id" '({event:"init",conversation_id:$.cid,init:{permission_mode:"request-review"}})'
+    json_tool -nc --arg cid "$conversation_id" '({event:"result",result:{conversation_id:$.cid,status:"ERROR",response:"",error:"stub agy envelope error"}})'
+    exit "${AGENT_DELEGATE_STUB_EXIT:-0}"
+    ;;
+  malformed)
+    printf '{\n'
+    exit 0
+    ;;
+esac
+
+message="stub agy completed"
+if [ "${AGENT_DELEGATE_STUB_REVIEW:-0}" = 1 ]; then
+  message=$'type: review\n## Meta\nbackend: stub\n## Findings\n### Critical\nNone\n### Improvement\nNone\n### Minor\nNone\n## Summary\nGate: PASS'
+fi
+
+json_tool -nc --arg cid "$conversation_id" '({event:"init",conversation_id:$.cid,init:{permission_mode:"request-review"}})'
+printf '%s' "$prompt" | json_tool -R -s -c --arg cid "$conversation_id" --arg response "${message}"$'\n' \
+  '({event:"result",result:{conversation_id:$.cid,status:"SUCCESS",response:$.response,prompt_bytes:len(d)}})'

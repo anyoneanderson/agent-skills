@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# agent-delegate.sh — headless cross-invocation of Claude Code and Codex CLI.
+# agent-delegate.sh — headless cross-invocation of Claude Code, Codex CLI, and Antigravity CLI (agy).
 #
 # This script is the public contract for the agent-delegate skill. Other skills
 # call it directly, bypassing SKILL.md. It:
 #   1. resolves which peer CLI to drive (self-detection, --target override)
 #   2. maps a sandbox stage onto the peer CLI's permission flags
-#   3. runs the peer via codex exec / claude -p (prompt over stdin)
+#   3. runs the peer via codex exec / claude -p / agy stream-json (prompt over stdin)
 #   4. measures touched files from git snapshots (never trusts self-report)
 #   5. emits an authoritative atomic terminal report plus detach liveness records
 #
 # Modes: delegate (task hand-off) and review (adversarial, read-only).
-# Directions: claude->codex (primary) and codex->claude (smoke).
+# Peers: codex, claude, agy (defaults: claude->codex, codex->claude, agy->codex).
 #
 # Notes for maintainers:
 #   - Do NOT use a variable named `status`; it collided with a read-only shell
@@ -22,7 +22,7 @@ set -euo pipefail
 
 # --- constants -------------------------------------------------------------
 
-GLOBAL_CODEX_CONFIG="${HOME}/.codex/config.toml"
+GLOBAL_CODEX_CONFIG="${HOME:-}/.codex/config.toml"
 DEFAULT_SANDBOX="full-access"
 HEARTBEAT_INTERVAL=30
 HEARTBEAT_FRESHNESS=90
@@ -110,6 +110,10 @@ OWNER_LOCK_TEST_SIGNAL_SENT=0
 CODEX_SANDBOX_VALUE=""
 CLAUDE_PERM_MODE=""
 CLAUDE_DISALLOW=""
+AGY_MODE=""
+AGY_SANDBOX=0
+AGY_SKIP_PERMS=0
+AGY_SETTINGS=""
 
 # Command assembled by build_cli_command().
 CLI_CMD=()
@@ -117,7 +121,7 @@ CLI_CMD=()
 usage_text() {
   cat <<'EOF'
 Usage: agent-delegate.sh --mode <delegate|review> --prompt-file <path> --out-dir <path>
-       [--label <slug>] [--target <codex|claude>] [--resume <thread_id>]
+       [--label <slug>] [--target <codex|claude|agy>] [--resume <thread_id>]
        [--model <name>] [--effort <level>]
        [--sandbox <full-access|workspace-write|read-only>]
        [--review-output <path>] [--detach] [--force]
@@ -179,33 +183,55 @@ summarize_last_message() {
 
 # --- target resolution (§4.2) ----------------------------------------------
 #
-# Priority: --target > CLAUDECODE (we are under Claude Code) > CODEX_* runtime
-# markers (we are under Codex) > error. The Codex marker set is confirmed on
-# real hardware in T006; CODEX_SANDBOX is the runtime var Codex exports into an
-# exec sandbox. AGENT_DELEGATE_HOST is an explicit escape hatch for either side.
+# Priority for target: --target > AGENT_DELEGATE_HOST > CLAUDECODE > CODEX_* >
+# ANTIGRAVITY_* > error. Default peer when --target is omitted:
+#   claude -> codex, codex -> claude, agy -> codex.
 resolve_target() {
-  if [ -n "$TARGET" ]; then
-    case "$TARGET" in
-      codex|claude) : ;;
-      *) err "invalid --target '$TARGET' (expected codex|claude)"; exit 2 ;;
-    esac
-  elif [ -n "${AGENT_DELEGATE_HOST:-}" ]; then
-    # Host is the side we run on; target is the other side.
+  local host=""
+  if [ -n "${AGENT_DELEGATE_HOST:-}" ]; then
     case "${AGENT_DELEGATE_HOST}" in
-      claude) TARGET="codex" ;;
-      codex)  TARGET="claude" ;;
-      *) err "invalid AGENT_DELEGATE_HOST '${AGENT_DELEGATE_HOST}' (expected codex|claude)"; exit 2 ;;
+      claude|codex|agy) host="${AGENT_DELEGATE_HOST}" ;;
+      *)
+        if [ -z "$TARGET" ]; then
+          err "invalid AGENT_DELEGATE_HOST '${AGENT_DELEGATE_HOST}' (expected codex|claude|agy)"
+          exit 2
+        fi
+        ;;
     esac
   elif [ -n "${CLAUDECODE:-}" ]; then
-    TARGET="codex"
+    host="claude"
   elif [ -n "${CODEX_SANDBOX:-}" ] || [ -n "${CODEX_SANDBOX_NETWORK_DISABLED:-}" ] || [ -n "${CODEX_HOME:-}" ]; then
-    TARGET="claude"
-  else
-    err "cannot self-detect host CLI; pass --target <codex|claude> (or set AGENT_DELEGATE_HOST)"
-    exit 2
+    host="codex"
+  elif [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ] || [ -n "${ANTIGRAVITY_CLI:-}" ] || [ -n "${ANTIGRAVITY_LS_ADDRESS:-}" ]; then
+    host="agy"
   fi
 
-  if [ "$TARGET" = "codex" ]; then DIRECTION="claude->codex"; else DIRECTION="codex->claude"; fi
+  if [ -n "$TARGET" ]; then
+    case "$TARGET" in
+      codex|claude|agy) : ;;
+      *) err "invalid --target '$TARGET' (expected codex|claude|agy)"; exit 2 ;;
+    esac
+  else
+    case "$host" in
+      claude) TARGET="codex" ;;
+      codex)  TARGET="claude" ;;
+      agy)    TARGET="codex" ;;
+      *)
+        err "cannot self-detect host CLI; pass --target <codex|claude|agy> (or set AGENT_DELEGATE_HOST)"
+        exit 2
+        ;;
+    esac
+  fi
+
+  if [ -n "$host" ]; then
+    DIRECTION="${host}->${TARGET}"
+  else
+    case "$TARGET" in
+      codex)  DIRECTION="claude->codex" ;;
+      claude) DIRECTION="codex->claude" ;;
+      agy)    DIRECTION="claude->agy" ;;
+    esac
+  fi
 }
 
 # --- sandbox mapping (§4.6) ------------------------------------------------
@@ -215,16 +241,29 @@ resolve_target() {
 resolve_sandbox_flags() {
   local stage="$1"
   CODEX_SANDBOX_VALUE=""; CLAUDE_PERM_MODE=""; CLAUDE_DISALLOW=""
+  AGY_MODE=""; AGY_SANDBOX=0; AGY_SKIP_PERMS=0; AGY_SETTINGS=""
   case "$stage" in
     full-access)
-      CODEX_SANDBOX_VALUE="danger-full-access"; CLAUDE_PERM_MODE="bypassPermissions" ;;
+      CODEX_SANDBOX_VALUE="danger-full-access"
+      CLAUDE_PERM_MODE="bypassPermissions"
+      AGY_SKIP_PERMS=1 ;;
     workspace-write)
-      CODEX_SANDBOX_VALUE="workspace-write";   CLAUDE_PERM_MODE="acceptEdits" ;;
+      CODEX_SANDBOX_VALUE="workspace-write"
+      CLAUDE_PERM_MODE="acceptEdits"
+      AGY_MODE="accept-edits"
+      AGY_SANDBOX=1
+      AGY_SETTINGS='{"toolPermission":"proceed-in-sandbox"}' ;;
     read-only)
-      # claude has no kernel sandbox: plan mode is a policy control, so we also
-      # disable write-capable tools. The guarantee gap is documented in contract.md.
-      CODEX_SANDBOX_VALUE="read-only"; CLAUDE_PERM_MODE="plan"
-      CLAUDE_DISALLOW="Write,Edit,NotebookEdit,Bash" ;;
+      # claude and agy enforce read-only through policy/permission denials rather
+      # than a read-only root mount; the guarantee gap is documented in contract.md.
+      # Note: agy --mode plan triggers an interactive implementation_plan.md prompt
+      # loop rather than returning a review directly, so agy uses permission deny
+      # rules instead of --mode plan.
+      CODEX_SANDBOX_VALUE="read-only"
+      CLAUDE_PERM_MODE="plan"
+      CLAUDE_DISALLOW="Write,Edit,NotebookEdit,Bash"
+      AGY_SANDBOX=1
+      AGY_SETTINGS='{"agentMode":"","toolPermission":"request-review","permissions":{"allow":["read_file(*)"],"deny":["write_file(*)","command(*)","mcp(*)","execute_url(*)"]}}' ;;
     *)
       err "invalid sandbox stage '$stage'"; exit 2 ;;
   esac
@@ -552,11 +591,11 @@ report_is_terminal_for_run() {
 }
 
 remove_run_artifacts() {
-  local run_id="$1" stdout_ext="jsonl"
+  local run_id="$1"
   [ -n "$run_id" ] || return 0
-  [ "$TARGET" = "claude" ] && stdout_ext="json"
   rm -f "${OUT_DIR}/${LABEL}-last.${run_id}.txt" \
-    "${OUT_DIR}/${LABEL}-stdout.${run_id}.${stdout_ext}"
+    "${OUT_DIR}/${LABEL}-stdout.${run_id}.jsonl" \
+    "${OUT_DIR}/${LABEL}-stdout.${run_id}.json"
 }
 
 publish_run_artifacts() {
@@ -679,7 +718,7 @@ command_is_delegate_or_peer() {
   [[ "$command" == *"$self"*"--_worker"* ]] && return 0
   shopt -q nocasematch && nocase=1
   shopt -s nocasematch
-  if [[ "$command" =~ (^|[[:space:]/\\])(codex|claude)(\.exe)?([[:space:]]|$) ]]; then
+  if [[ "$command" =~ (^|[[:space:]/\\])(codex|claude|agy)(\.exe)?([[:space:]]|$) ]]; then
     rc=0
   elif [[ "$command" =~ (^|[[:space:]/\\])claude-code[/\\]cli\.js([[:space:]]|$) ]]; then
     rc=0
@@ -794,7 +833,8 @@ publish_detach_owner() {
     return 1
   fi
 
-  rm -f "$pid_backup" "$REPORT_FILE" "$HEARTBEAT_FILE" "$LAST_MSG_FILE" "$STDOUT_FILE"
+  rm -f "$pid_backup" "$REPORT_FILE" "$HEARTBEAT_FILE" "$LAST_MSG_FILE" \
+    "${OUT_DIR}/${LABEL}-stdout.jsonl" "${OUT_DIR}/${LABEL}-stdout.json"
   remove_run_artifacts "$old_run_id"
   release_owner_lock
   if [ "$FORCE" -eq 1 ]; then
@@ -842,7 +882,8 @@ publish_sync_owner() {
     rm -f "$OWNER_TMP"
     return 1
   fi
-  rm -f "$PID_FILE" "$REPORT_FILE" "$HEARTBEAT_FILE" "$LAST_MSG_FILE" "$STDOUT_FILE"
+  rm -f "$PID_FILE" "$REPORT_FILE" "$HEARTBEAT_FILE" "$LAST_MSG_FILE" \
+    "${OUT_DIR}/${LABEL}-stdout.jsonl" "${OUT_DIR}/${LABEL}-stdout.json"
   remove_run_artifacts "$old_run_id"
   release_owner_lock
   if [ "$FORCE" -eq 1 ]; then
@@ -1369,6 +1410,17 @@ build_cli_command() {
       CLI_CMD+=( --skip-git-repo-check --json --output-last-message "$RUN_LAST_MSG_FILE" )
       if [ -n "$EFFORT" ]; then CLI_CMD+=( -c "model_reasoning_effort=\"$EFFORT\"" ); fi
     fi
+  elif [ "$TARGET" = "agy" ]; then
+    # agy reads NDJSON turns on stdin via --input-format stream-json (paired with
+    # --output-format stream-json) so prompts never pass through argv.
+    CLI_CMD=( agy --input-format stream-json --output-format stream-json --disable-slash-commands )
+    if [ -n "$RESUME" ]; then CLI_CMD+=( --conversation "$RESUME" ); fi
+    if [ "$AGY_SKIP_PERMS" -eq 1 ]; then CLI_CMD+=( --dangerously-skip-permissions ); fi
+    if [ -n "$AGY_MODE" ]; then CLI_CMD+=( --mode "$AGY_MODE" ); fi
+    if [ "$AGY_SANDBOX" -eq 1 ]; then CLI_CMD+=( --sandbox ); fi
+    if [ -n "$AGY_SETTINGS" ]; then CLI_CMD+=( --settings "$AGY_SETTINGS" ); fi
+    if [ -n "$MODEL" ]; then CLI_CMD+=( --model "$MODEL" ); fi
+    if [ -n "$EFFORT" ]; then CLI_CMD+=( --effort "$EFFORT" ); fi
   else
     # claude has no --output-last-message; the final text comes from stdout JSON.
     if [ -n "$RESUME" ]; then
@@ -1386,10 +1438,13 @@ build_cli_command() {
 # codex: ONLY the `thread.started` event carries the durable thread id; later
 # events return item ids like item_0, so a generic key scan would misfire.
 # claude: the result JSON carries .session_id.
+# agy: stream-json init and result events carry .conversation_id / .result.conversation_id.
 extract_thread_id() {
   local id=""
   if [ "$TARGET" = "codex" ]; then
     id="$(json_file "$RUN_STDOUT_FILE" -rc 'eq(d?.type, "thread.started") ? d.thread_id : EMPTY' 2>/dev/null | awk 'NF {print; exit}')" || true
+  elif [ "$TARGET" = "agy" ]; then
+    id="$(json_file "$RUN_STDOUT_FILE" -rc 'alt(d?.conversation_id, alt(d?.result?.conversation_id, EMPTY))' 2>/dev/null | awk 'NF {print; exit}')" || true
   else
     id="$(json_file "$RUN_STDOUT_FILE" -r 'alt(d?.session_id, EMPTY)' 2>/dev/null | awk 'NF {print; exit}')" || true
   fi
@@ -1524,28 +1579,44 @@ run_cli() {
   local prompt_used="$1"
   build_cli_command
 
-  local pre post
+  local pre post stdin_file="$prompt_used" agy_stdin=""
   pre="$(mktemp -t agent-delegate.XXXXXX)"; post="$(mktemp -t agent-delegate.XXXXXX)"
+  if [ "$TARGET" = "agy" ]; then
+    agy_stdin="$(mktemp -t agent-delegate.XXXXXX)"
+    json_tool -R -s -c '({event:"user",message:{content:d}})' < "$prompt_used" > "$agy_stdin"
+    stdin_file="$agy_stdin"
+  fi
   TOUCHED_LIST_FILE="$(mktemp -t agent-delegate.XXXXXX)"
   # shellcheck disable=SC2064
-  trap "rm -f '$pre' '$post'" RETURN
+  trap "rm -f '$pre' '$post' '$agy_stdin'" RETURN
 
   snapshot_changed_files > "$pre"
 
   RUN_RC=0
   if [ "$RUN_CLI_APPEND_STDERR" -eq 1 ]; then
-    "${CLI_CMD[@]}" < "$prompt_used" > "$RUN_STDOUT_FILE" 2>> "$STDERR_FILE" || RUN_RC=$?
+    "${CLI_CMD[@]}" < "$stdin_file" > "$RUN_STDOUT_FILE" 2>> "$STDERR_FILE" || RUN_RC=$?
   else
-    "${CLI_CMD[@]}" < "$prompt_used" > "$RUN_STDOUT_FILE" 2> "$STDERR_FILE" || RUN_RC=$?
+    "${CLI_CMD[@]}" < "$stdin_file" > "$RUN_STDOUT_FILE" 2> "$STDERR_FILE" || RUN_RC=$?
   fi
 
   snapshot_changed_files > "$post"
   compute_touched "$pre" "$post" > "$TOUCHED_LIST_FILE"
 
-  # For claude, the final message lives in the result JSON; materialize it into
-  # RUN_LAST_MSG_FILE so artifacts.last_message is consistent across directions.
+  # For claude and agy, the final message lives in stdout JSON/NDJSON; materialize
+  # it into RUN_LAST_MSG_FILE so artifacts.last_message is consistent across peers.
   if [ "$TARGET" = "claude" ]; then
     json_file "$RUN_STDOUT_FILE" -r 'alt(alt(d?.result, d?.text), EMPTY)' 2>/dev/null > "$RUN_LAST_MSG_FILE" || true
+  elif [ "$TARGET" = "agy" ]; then
+    json_file "$RUN_STDOUT_FILE" -r 'eq(d?.event, "result") && type(d.result?.response)==="string" && len(d.result.response.replace(/\n$/, ""))>0 ? d.result.response.replace(/\n$/, "") : EMPTY' 2>/dev/null > "$RUN_LAST_MSG_FILE" || true
+    local agy_status="" agy_error=""
+    agy_status="$(json_file "$RUN_STDOUT_FILE" -r 'eq(d?.event, "result") ? alt(d.result?.status, EMPTY) : EMPTY' 2>/dev/null | tail -n 1)" || true
+    if [ -n "$agy_status" ] && [ "$agy_status" != "SUCCESS" ]; then
+      [ "$RUN_RC" -ne 0 ] || RUN_RC=1
+      if [ ! -s "$STDERR_FILE" ]; then
+        agy_error="$(json_file "$RUN_STDOUT_FILE" -r 'eq(d?.event, "result") ? alt(d.result?.error, EMPTY) : EMPTY' 2>/dev/null)" || true
+        [ -z "$agy_error" ] || printf '%s\n' "$agy_error" >> "$STDERR_FILE"
+      fi
+    fi
   fi
 
   THREAD_ID="$(extract_thread_id)"
@@ -2272,6 +2343,7 @@ if ! heartbeat_test_mode && ! command -v "$TARGET" >/dev/null 2>&1; then
   case "$TARGET" in
     codex)  err "codex CLI not found; install Codex CLI and ensure 'codex' is on PATH" ;;
     claude) err "claude CLI not found; install Claude Code and ensure 'claude' is on PATH" ;;
+    agy)    err "agy CLI not found; install Antigravity CLI and ensure 'agy' is on PATH" ;;
   esac
   exit 2
 fi
