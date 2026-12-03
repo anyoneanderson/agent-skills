@@ -108,9 +108,9 @@ The prompt body is never placed in a command-line argument, where `ps` would
 expose the question to every local process.
 
 A command may also use {MAGI_SCRIPTS_DIR}, the absolute directory holding this
-script, to run a wrapper shipped next to it — the default codex adapter does that
-transparently in Default scope and switches off configured external tools only
-when --confidential is set (references/sages.md).
+script, to run a wrapper shipped next to it — the default codex and agy adapters
+do that in Default scope and switch off configured external tools when
+--confidential is set (references/sages.md).
 
 Sage config resolution, first match wins: $MAGI_SAGES_FILE, ./.magi/sages.json,
 ~/.magi/sages.json, bundled sages.default.json.

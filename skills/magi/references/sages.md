@@ -116,10 +116,11 @@ sage (REQ-010).
     },
     {
       "name": "CASPER",
-      "cli": "grok",
-      "command": ["grok", "--prompt-file", "{PROMPT_FILE}", "--output-format", "json", "--permission-mode", "auto"],
-      "isolation_args": ["--tools", "web_search,web_fetch", "--deny", "MCPTool(*)"],
-      "extract": ".text",
+      "cli": "agy",
+      "command": ["{MAGI_SCRIPTS_DIR}/agy-sage.sh", "--output-last-message", "{ANSWER_FILE}"],
+      "isolation_args": ["--confidential"],
+      "input": "stdin",
+      "extract": "answer-file",
       "schema_args": ["--json-schema", "{SCHEMA}"]
     }
   ]
@@ -134,9 +135,11 @@ worth knowing:
 - BALTHASAR's trailing `-` is what makes `codex exec` read the prompt from
   stdin. It reaches `codex` through the bundled `codex-sage.sh`, for the reason
   in the next section.
-- CASPER is the only default sage with `schema_args`. Grok can be constrained to
-  a JSON schema, which removes most broken-answer failures; the other two rely on
-  the prompt instruction and the host's parsing.
+- CASPER reaches `agy` through the bundled `agy-sage.sh` and is the default sage
+  with `schema_args`. `agy` supports `--json-schema` in `stream-json` mode and
+  emits the validated payload under `result.structured_output`, removing most
+  broken-answer failures; the other two rely on the prompt instruction and the
+  host's parsing.
 
 ### Web search permissions
 
@@ -156,13 +159,11 @@ below, verified on the dates noted for each adapter:
   so `--sandbox read-only` does not block it — the sandbox governs this machine's
   files, not the model's own tools. A search shows up as a `web search:` line in
   `BALTHASAR.stderr`.
-- **CASPER needs `--permission-mode auto`.** Without it the run stops at a tool
-  approval prompt that nobody is there to answer and ends early with
-  `stopReason: "Cancelled"`, leaving no usable answer.
-
-CASPER also sometimes puts a sentence of prose before the JSON object it was
-asked for. The host extracts the JSON part (`SKILL.md` Step 5), so this is not a
-failure; expect it if you write your own adapter around `grok`.
+- **CASPER needs `read_url(*)` allowed.** Headless `agy` soft-denies unapproved
+  URL reads because nobody can answer an interactive prompt. `agy-sage.sh`
+  merges `read_url(*)` into `permissions.allow` (and `write_file(*)` into
+  `permissions.deny`) so built-in `search_web` and `read_url_content` run without
+  prompting while local files stay protected.
 
 ### Default and Confidential tool scope
 
@@ -170,14 +171,14 @@ Default scope intentionally inherits the operator's tool set. The question can
 therefore reach the three sage providers and providers behind configured MCP or
 extension tools. The host discloses this before dispatch. `--confidential`
 appends `isolation_args`; with the bundled config that limits the three default
-sages to Anthropic, OpenAI and xAI using the restrictions verified on the dates
-recorded below:
+sages to Anthropic, OpenAI and Google using the restrictions verified on the
+dates recorded below:
 
 | Sage | How MCP and plugin tools are blocked | What remains |
 |---|---|---|
 | MELCHIOR | `--safe-mode` disables customizations and plugins, `--no-chrome` disables the browser integration, and `--strict-mcp-config` loads an explicitly empty MCP roster. `--tools WebSearch,WebFetch` leaves only those built-ins available | WebSearch and WebFetch. Claude Code 2.1.220 reduced the local configured MCP roster to none with these isolation flags on 2026-07-30 |
 | BALTHASAR | The bundled `codex-sage.sh` wrapper (below) | Nothing: the servers leave the tool registry entirely |
-| CASPER | `--tools web_search,web_fetch` limits the built-ins, `--deny 'MCPTool(*)'` refuses MCP calls | The MCP tool schemas are still listed to the model; only calling one is refused, with `Denied by permission policy: deny rule on mcp` |
+| CASPER | The bundled `agy-sage.sh` wrapper passes `--sandbox` and a `--settings` override denying `mcp(*)`, `command(*)`, `unsandboxed(*)`, `write_file(*)`, `read_file(*)` and `execute_url(*)` (`Deny > Ask > Allow`) | Built-in `search_web` and `read_url(*)`. MCP server tool names remain visible to the model, while calling any MCP tool (including plugin-supplied servers) is refused with `Permission denied for mcp(...). Matches user-configured deny rule.` (verified on `agy` 1.5.23, 2026-12-04) |
 
 #### `codex-sage.sh`
 
@@ -250,11 +251,44 @@ checks the `isolation_args` shape, not whether the arguments work. Find the CLI'
 allowlist or deny flag and plugin switch, verify that configured external tools
 cannot be called with `--confidential`, and record the result in `notes`.
 
+#### `agy-sage.sh`
+
+`agy` requires `--input-format stream-json --output-format stream-json` to read a
+prompt from stdin without putting the question into argv (`agy -p -` treats `-`
+as the literal prompt text). `agy-sage.sh` handles three duties around `agy`:
+
+- **Prompt encoding.** Reads the raw prompt from stdin and wraps it as a single
+  `{"event":"user","message":{"content":...}}` NDJSON line, passing
+  `--disable-slash-commands`, `--print-timeout 0s` (so `agy` never times out
+  ahead of `magi-run.sh`'s own `timeout_seconds` supervisor), and `--sandbox`.
+- **Default vs Confidential permissions.** Without `--confidential`, the wrapper
+  reads `~/.gemini/antigravity-cli/settings.json` when present (if that file is
+  malformed JSON, the wrapper fails closed with exit 2), preserves the
+  operator's `permissions` rules, sets `agentMode` to `""`, adds `read_url(*)`
+  to `allow`, and adds `write_file(*)` to `deny`. With `--confidential`, it
+  ignores user allow rules and passes a session-only `--settings` object that
+  allows `read_url(*)` while denying `mcp(*)`, `command(*)`, `unsandboxed(*)`,
+  `write_file(*)`, `read_file(*)`, and `execute_url(*)`. Because Antigravity CLI
+  evaluates rules in strict `Deny > Ask > Allow` order, those deny wildcards
+  override any global allow rule.
+- **Schema-clean answer extraction and failure detection.** `agy` writes the
+  full NDJSON event stream (`init`, `step_update`, `result`) to `<SAGE>.stdout`
+  for auditing. When `--json-schema` is active, `result.response` can concatenate
+  an initial draft turn ahead of the schema-repaired turn while
+  `result.structured_output` holds the exact validated JSON object; the wrapper
+  writes `structured_output` (serialized with `tojson`) when present, and
+  `result.response` otherwise, to `{ANSWER_FILE}`. If `result.status` is not
+  `SUCCESS` or the answer body is empty, `agy-sage.sh` prints `result.error` to
+  stderr and exits non-zero so `magi-run.sh` records `status: "error"`.
+
+The adapter keeps `"cli": "agy"` while `command[0]` is `agy-sage.sh` so
+preflight checks for `agy` on `PATH`.
+
 ## Installing and authenticating the default sages
 
-Verified 2026-07-27 with `claude` 2.1.220, `codex-cli` 0.145.0 and `grok`
-0.2.112 on macOS. Install commands change more often than the flags do, so check
-the vendor's current instructions if one of these fails.
+Verified with `claude` 2.1.220, `codex-cli` 0.145.0 and `agy` 1.5.23 on macOS
+and WSL2 (Ubuntu). Install commands change more often than the flags do, so
+check the vendor's current instructions if one of these fails.
 
 ### MELCHIOR — Claude Code (`claude`)
 
@@ -279,82 +313,56 @@ For an API key instead of a browser session:
 happened to be tested: `codex-sage.sh` needs `mcp list --json` and `--disable`
 to isolate the run and refuses to continue without them.
 
-### CASPER — Grok Build (`grok`)
+### CASPER — Antigravity CLI (`agy`)
+
+```bash
+agy                                        # sign in interactively once; headless runs reuse cached credentials
+agy --version                              # confirm CLI is on PATH (verified on 1.5.23+)
+```
+
+Alternatively, set `GEMINI_API_KEY` and configure `"modelProvider": "gemini"` in
+`~/.gemini/antigravity-cli/settings.json`. In non-interactive environments
+without cached credentials, `agy` exits with an authentication error rather than
+hanging, which `magi-run.sh` records as `no answer (error)`.
+
+## Swapping a sage: CASPER → Grok Build (`grok`)
+
+If you prefer xAI Grok in the third seat instead of `agy`, write a full three-sage
+config to `./.magi/sages.json` or `~/.magi/sages.json` replacing `CASPER` with
+the verified `grok` adapter below (tested against `grok` 0.2.112):
+
+```json
+{
+  "name": "CASPER",
+  "cli": "grok",
+  "command": ["grok", "--prompt-file", "{PROMPT_FILE}", "--output-format", "json", "--permission-mode", "auto"],
+  "isolation_args": ["--tools", "web_search,web_fetch", "--deny", "MCPTool(*)"],
+  "extract": ".text",
+  "schema_args": ["--json-schema", "{SCHEMA}"],
+  "notes": "Grok Build headless. Prompt is passed as a file path. schema_args is appended when the host supplies a schema. permission-mode auto is required because nobody can answer an approval prompt. Default scope preserves configured tools. Confidential scope limits built-ins to search and fetch and denies MCP calls; schemas may remain visible while calls are refused."
+}
+```
+
+Authenticate `grok` before dispatching:
 
 ```bash
 grok login --device-auth                   # device-code flow; alias: --device-code
 grok login --oauth                         # browser flow via auth.x.ai
 ```
 
-`grok` ships with some desktop environments; check `command -v grok` before
-installing it separately. On the xAI free plan the quota is a weekly pool, and an
-exhausted quota comes back as an error response — the host records it as
-`no answer (error)` and continues with two sages rather than treating it
-specially.
+Operational details for `grok`:
 
-## Swapping a sage: CASPER → Antigravity CLI (`agy`)
-
-Verified 2026-07-27 against the installed `agy`. This CLI needs a different
-adapter shape from the defaults, and the reasons are worth reading before you
-adopt it.
-
-```json
-{
-  "name": "CASPER",
-  "cli": "agy",
-  "command": [
-    "agy",
-    "--add-dir", "{PROMPT_FILE}",
-    "--print-timeout", "10m",
-    "-p", "Read the file {PROMPT_FILE} and follow the instructions inside it exactly. Reply with only the JSON object it asks for: no prose, no code fence. Do not ask any questions."
-  ],
-  "extract": "raw",
-  "notes": "Antigravity CLI. No stdin mode and no prompt-file flag, so the prompt path is passed in argv and agy reads the file itself; --add-dir grants read access to that one file. Plain-text output, no schema flag."
-}
-```
-
-Why it is shaped that way:
-
-- **`agy` cannot read a prompt from stdin.** `-p` (alias `--print`) requires a
-  value: bare `agy -p` fails with "flag needs an argument", and `agy -p -` treats
-  the dash as the literal prompt text and answers "How can I help you today?".
-  So `"input": "stdin"` is not an option.
-- **`agy` has no `--prompt-file`.** Passing the question as the `-p` value would
-  put the whole prompt in argv, where `ps` exposes it; the validator rejects that
-  shape. Instead argv carries only the path plus a fixed instruction, and `agy`
-  opens the file with its own read tool. The question itself never appears in the
-  process list.
-- **`--add-dir` is required and grants exactly one file.** Without it, headless
-  mode auto-denies the `read_file` permission. Pointing it at `{PROMPT_FILE}`
-  grants read access to that file alone — an attempt to read a sibling file in
-  the same directory was still denied — so this sage cannot see the other sages'
-  answers sitting in the same round directory, and round-1 independence holds.
-- **`extract: "raw"`.** There is no JSON envelope; the answer arrives as plain
-  text on stdout. In testing the model returned the bare JSON object as
-  instructed.
-- **No `schema_args`.** `agy` has no JSON-schema flag, so the answer shape rests
-  on the prompt instruction alone. A malformed answer is handled the same way as
-  any other broken answer: the host records the sage as `no answer (invalid
-  answer)` and continues degraded. It does **not** re-send within the round
-  (REQ-010).
-- **`--print-timeout` defaults to 5 minutes**, shorter than the 600-second
-  `timeout_seconds`. Set it to at least `timeout_seconds` or `agy` gives up
-  before the council's own limit; the value is a Go duration string (`10m`).
-- **Web search and tool isolation are unverified for this CLI.** Whether `agy` can
-  search the web in headless mode, which permission flag that would need, and how
-  to block its MCP and extension tools were all left untested. Check both before
-  seating `agy`: a sage that cannot search still produces a confident answer that
-  rests on training data, and a sage that can reach the operator's MCP tools
-  breaks the provider boundary described above. `--add-dir` restricting file reads
-  is not evidence about network tools.
-
-The operational caveat worth knowing: **`agy` exits 0 even when it produced no
-answer.** When the read permission is denied it prints a notice
-("no output produced — a tool required the read_file permission…") and exits 0,
-so the script records `status: "ok"` with that notice as the answer. The host
-catches it when the answer fails to parse as JSON, which is why the parse check
-in `SKILL.md` Step 5 is not optional. If you see that notice in
-`CASPER.stdout`, `--add-dir` is missing or pointing somewhere else.
+- **`--permission-mode auto` is required.** Without it the run stops at a tool
+  approval prompt that nobody can answer and ends with `stopReason: "Cancelled"`.
+- **Confidential scope (`isolation_args`)** limits built-in tools to
+  `web_search,web_fetch` and refuses MCP calls via `--deny 'MCPTool(*)'` (tool
+  schemas remain visible while calls are refused with `Denied by permission
+  policy: deny rule on mcp`). Disclose xAI instead of Google as the third
+  provider when this override is active.
+- **Prose before JSON and quota limits.** `grok` occasionally places one sentence
+  of prose before the JSON object (handled by `SKILL.md` Step 5). On the xAI free
+  plan the quota is a weekly pool; exhaustion returns an error response that the
+  host records as `no answer (error)` and continues degraded with two sages.
 
 ## Checking a config change
 

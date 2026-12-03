@@ -47,6 +47,7 @@ TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_DIR="$(cd "$TEST_DIR/.." && pwd)"
 SCRIPT="$SCRIPT_DIR/magi-run.sh"
 CODEX_WRAPPER="$SCRIPT_DIR/codex-sage.sh"
+AGY_WRAPPER="$SCRIPT_DIR/agy-sage.sh"
 BUNDLED_SAGES="$SCRIPT_DIR/sages.default.json"
 FIXTURES="$TEST_DIR/fixtures"
 
@@ -259,11 +260,18 @@ case_sources_parse() {
     /bin/bash -n "$CODEX_WRAPPER" 2>>"$CASE_LOG" ||
       note_failure "codex-sage.sh does not parse under /bin/bash"
   fi
+  bash -n "$AGY_WRAPPER" 2>>"$CASE_LOG" ||
+    note_failure "agy-sage.sh has a syntax error"
+  if [ -x /bin/bash ]; then
+    /bin/bash -n "$AGY_WRAPPER" 2>>"$CASE_LOG" ||
+      note_failure "agy-sage.sh does not parse under /bin/bash"
+  fi
   for fixture in "$FIXTURES"/sages-*.json; do
     jq -e . "$fixture" >/dev/null 2>&1 || note_failure "fixture is not valid JSON: $fixture"
   done
   expect_file "$BUNDLED_SAGES" "bundled sage config"
   expect_file "$CODEX_WRAPPER" "bundled codex wrapper"
+  expect_file "$AGY_WRAPPER" "bundled agy wrapper"
   end_case
 }
 
@@ -619,10 +627,12 @@ case_bundled_default_config() {
   preflight="${dir}/out/preflight.json"
   expect_rc 0 "$RUN_RC" "preflight with no override in place"
   expect_json "$preflight" ".sages_file == \"${BUNDLED_SAGES}\"" "the bundled config is read"
-  # Availability is deliberately not asserted: whether claude / codex / grok are
+  # Availability is deliberately not asserted: whether claude / codex / agy are
   # installed on this machine says nothing about the resolution order.
   expect_json "$preflight" \
     '[.sages[].name] == ["MELCHIOR", "BALTHASAR", "CASPER"]' "the three default sages are checked"
+  expect_json "$preflight" \
+    '[.sages[].cli] == ["claude", "codex", "agy"]' "the default CLIs are claude, codex and agy"
   expect_json "$preflight" '.timeout_seconds == 600' "the default timeout is 600 seconds"
   end_case
 }
@@ -652,9 +662,13 @@ case_bundled_confidential_argv_contract() {
     "BALTHASAR enables its confidential wrapper path only through isolation_args"
   expect_json "$BUNDLED_SAGES" '
     (.sages[] | select(.name == "CASPER")) as $sage
-    | ($sage.isolation_args == ["--tools", "web_search,web_fetch", "--deny", "MCPTool(*)"])
-      and ($sage.command | index("--deny")) == null' \
-    "CASPER keeps its fail-closed tool fields in isolation_args only"
+    | ($sage.cli == "agy")
+      and ($sage.input == "stdin")
+      and ($sage.extract == "answer-file")
+      and ($sage.isolation_args == ["--confidential"])
+      and ($sage.command | index("--confidential")) == null
+      and ($sage.schema_args == ["--json-schema", "{SCHEMA}"])' \
+    "CASPER runs agy via agy-sage.sh and enables confidential isolation only through isolation_args"
   end_case
 }
 
@@ -1043,6 +1057,127 @@ case_codex_wrapper_rejects_unusable_name() {
   end_case
 }
 
+AGY_WRAP_MODE="ok"
+AGY_WRAP_STDIN="Sample council question."
+AGY_WRAP_SETTINGS=""
+
+run_agy_wrapper() { # <case dir> <args...>
+  local dir="$1" bin
+  shift
+  bin="${dir}/bin"
+  mkdir -p "$bin"
+  cp "${FIXTURES}/fake-agy.sh" "${bin}/agy"
+  chmod +x "${bin}/agy"
+  WRAP_RC=0
+  (
+    export PATH="${bin}:${PATH}"
+    export FAKE_AGY_ARGV_FILE="${dir}/agy-argv.txt"
+    export FAKE_AGY_STDIN_FILE="${dir}/agy-stdin.txt"
+    export FAKE_AGY_MODE="$AGY_WRAP_MODE"
+    if [ -n "$AGY_WRAP_SETTINGS" ]; then
+      export AGY_USER_SETTINGS_FILE="$AGY_WRAP_SETTINGS"
+    else
+      export AGY_USER_SETTINGS_FILE="${dir}/missing-settings.json"
+    fi
+    printf '%s' "$AGY_WRAP_STDIN" | bash "$AGY_WRAPPER" "$@"
+  ) > "${dir}/wrapper.out" 2> "${dir}/wrapper.err" || WRAP_RC=$?
+  AGY_WRAP_MODE="ok"
+  AGY_WRAP_STDIN="Sample council question."
+  AGY_WRAP_SETTINGS=""
+}
+
+case_agy_wrapper_default_preserves_permissions() {
+  begin_case "the default agy wrapper encodes stream-json stdin and preserves configured permissions"
+  local dir argv stdin_event answer
+  dir="$(case_dir agy-wrapper-default)"
+  printf '%s\n' '{"permissions":{"allow":["mcp(context7/*)","read_file(*)"],"deny":["command(rm *)"]}}' \
+    > "${dir}/user-settings.json"
+
+  AGY_WRAP_SETTINGS="${dir}/user-settings.json"
+  AGY_WRAP_STDIN="Should we pick SQLite or DuckDB?"
+  run_agy_wrapper "$dir" --output-last-message "${dir}/answer.txt"
+
+  expect_rc 0 "$WRAP_RC" "the Default agy wrapper run"
+  argv="$(tr '\n' ' ' < "${dir}/agy-argv.txt")"
+  expect_text_has "$argv" "--input-format stream-json --output-format stream-json" "stream-json IO is enabled"
+  expect_text_has "$argv" "--disable-slash-commands --print-timeout 0s --sandbox" "non-interactive sandbox flags are passed"
+  expect_text_has "$argv" "mcp(context7/*)" "existing user MCP allow rule is preserved"
+  expect_text_has "$argv" "read_url(*)" "headless URL reading is allowed"
+  expect_text_has "$argv" "write_file(*)" "workspace file writes are denied"
+  expect_text_lacks "$argv" "mcp(*)" "Default mode does not block MCP servers"
+
+  stdin_event="$(jq -r '.event + ":" + .message.content' "${dir}/agy-stdin.txt")"
+  expect_value "user:Should we pick SQLite or DuckDB?" "$stdin_event" \
+    "raw stdin text is wrapped as a single stream-json user event"
+  answer="$(cat "${dir}/answer.txt")"
+  expect_value "fake agy answer: Should we pick SQLite or DuckDB?" "$answer" \
+    "result.response is written cleanly to --output-last-message"
+  expect_contains "${dir}/wrapper.out" '"event":"result"' "full stream-json trace stays on stdout"
+  end_case
+}
+
+case_agy_wrapper_confidential_and_schema() {
+  begin_case "the confidential agy wrapper denies MCP/files/commands and extracts structured_output"
+  local dir argv schema answer
+  dir="$(case_dir agy-wrapper-confidential)"
+  printf '%s\n' '{"permissions":{"allow":["mcp(*)","read_file(*)","command(*)"]}}' \
+    > "${dir}/permissive-settings.json"
+  schema='{"type":"object","required":["position","rationale","confidence"]}'
+
+  AGY_WRAP_SETTINGS="${dir}/permissive-settings.json"
+  AGY_WRAP_MODE="structured"
+  run_agy_wrapper "$dir" --confidential --output-last-message "${dir}/answer.json" --json-schema "$schema"
+
+  expect_rc 0 "$WRAP_RC" "the Confidential + schema agy wrapper run"
+  argv="$(tr '\n' ' ' < "${dir}/agy-argv.txt")"
+  expect_text_lacks "$argv" "--confidential" "the wrapper consumes --confidential itself"
+  expect_text_has "$argv" '"allow":["read_url(*)"]' "Confidential allow list permits only read_url(*)"
+  expect_text_has "$argv" '"mcp(*)"' "all MCP servers are denied"
+  expect_text_has "$argv" '"command(*)"' "shell commands are denied"
+  expect_text_has "$argv" '"read_file(*)"' "local file reads are denied"
+  expect_text_has "$argv" '"write_file(*)"' "local file writes are denied"
+  expect_text_has "$argv" '"unsandboxed(*)"' "unsandboxed execution is denied"
+  expect_text_has "$argv" '"execute_url(*)"' "browser JS execution is denied"
+  expect_text_has "$argv" "--json-schema ${schema}" "schema_args reach agy unchanged"
+
+  # fake-agy structured mode puts two concatenated objects in result.response and
+  # the clean validated object in result.structured_output, matching real agy 1.5.23.
+  answer="$(jq -r '.position + "|" + .confidence' "${dir}/answer.json")"
+  expect_value "TOML|high" "$answer" \
+    "structured_output is extracted instead of multi-turn result.response"
+  end_case
+}
+
+case_agy_wrapper_fails_closed() {
+  begin_case "the agy wrapper fails closed on malformed settings, empty stdin, or non-SUCCESS results"
+  local dir
+  dir="$(case_dir agy-wrapper-closed)"
+
+  printf 'not valid json\n' > "${dir}/broken-settings.json"
+  AGY_WRAP_SETTINGS="${dir}/broken-settings.json"
+  run_agy_wrapper "$dir" --output-last-message "${dir}/a1.txt"
+  expect_rc 2 "$WRAP_RC" "malformed user settings file"
+  expect_absent "${dir}/agy-argv.txt" "agy is not started when user settings cannot be parsed"
+  expect_contains "${dir}/wrapper.err" "cannot parse user settings file" "the settings error is stated"
+
+  AGY_WRAP_STDIN=""
+  run_agy_wrapper "$dir" --output-last-message "${dir}/a2.txt"
+  expect_rc 2 "$WRAP_RC" "empty stdin prompt"
+  expect_absent "${dir}/agy-argv.txt" "agy is still not started on empty stdin"
+
+  AGY_WRAP_MODE="error-status"
+  run_agy_wrapper "$dir" --confidential --output-last-message "${dir}/a3.txt"
+  expect_rc 1 "$WRAP_RC" "exit 0 with result.status == ERROR"
+  expect_absent "${dir}/a3.txt" "no answer file is written on ERROR status"
+  expect_contains "${dir}/wrapper.err" "fake agy envelope error" "envelope error is surfaced on stderr"
+
+  AGY_WRAP_MODE="empty-response"
+  run_agy_wrapper "$dir" --confidential --output-last-message "${dir}/a4.txt"
+  expect_rc 1 "$WRAP_RC" "exit 0 with whitespace-only response"
+  expect_absent "${dir}/a4.txt" "no answer file is written on whitespace-only response"
+  end_case
+}
+
 case_round_label_validation() {
   begin_case "dispatch is refused when the round label contains path characters"
   local dir out
@@ -1097,6 +1232,9 @@ case_codex_wrapper_confidential_disables_mcp
 case_codex_wrapper_empty_roster
 case_codex_wrapper_fails_closed
 case_codex_wrapper_rejects_unusable_name
+case_agy_wrapper_default_preserves_permissions
+case_agy_wrapper_confidential_and_schema
+case_agy_wrapper_fails_closed
 case_round_label_validation
 
 rm -f "$CASE_LOG"
