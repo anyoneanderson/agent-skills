@@ -12,6 +12,14 @@ QUALITY_CONTRACT="$TEST_DIR/check_skill_quality_contract.sh"
 STUB_DIR="$TEST_DIR/stubs"
 JSON_TOOL="$(cd "$TEST_DIR/.." && pwd)/json-tool.mjs"
 if command -v cygpath >/dev/null 2>&1; then JSON_TOOL="$(cygpath -m "$JSON_TOOL")"; fi
+if command -v node >/dev/null 2>&1; then
+  NODE_EXEC_PATH="$(node -p 'process.execPath' 2>/dev/null || true)"
+  if [ -n "$NODE_EXEC_PATH" ]; then
+    if command -v cygpath >/dev/null 2>&1; then NODE_EXEC_PATH="$(cygpath -u "$NODE_EXEC_PATH")"; fi
+    PATH="$(dirname "$NODE_EXEC_PATH"):$PATH"
+    export PATH
+  fi
+fi
 json_tool() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' node "$JSON_TOOL" "$@"; }
 json_file() { local file="$1"; shift; [ -f "$file" ] && [ -r "$file" ] || return 2; json_tool "$@" < "$file"; }
 FIXTURE_DIR="$TEST_DIR/fixtures"

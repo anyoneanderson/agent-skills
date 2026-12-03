@@ -229,7 +229,8 @@ if [ "$SCENARIO" = monitor-kill-before-heartbeat ]; then
     process_alive "$MONITOR_PID" || { printf 'heartbeat-harness: monitor exited before worker owner publication\n' >&2; exit 1; }
   done
   kill -KILL "$MONITOR_PID"
-  for _ in $(seq 1 10000); do process_alive "$MONITOR_PID" || break; done
+  deadline=$(( $(now_epoch) + HANDOFF_WAIT ))
+  while [ "$(now_epoch)" -lt "$deadline" ]; do process_alive "$MONITOR_PID" || break; done
   process_alive "$MONITOR_PID" && { printf 'heartbeat-harness: monitor survived injected KILL\n' >&2; exit 1; }
   process_alive "$WORKER_PID" || { printf 'heartbeat-harness: worker did not survive initial monitor loss\n' >&2; exit 1; }
   json_tool -n --arg run_id "$expected_run" --arg owner_snapshot "$owner_after_worker" \
@@ -242,7 +243,8 @@ if [ "$SCENARIO" = monitor-kill-before-heartbeat ]; then
   ' > "$RESULT_FILE"
   close_control
   kill -TERM "$WORKER_PID" 2>/dev/null || true
-  for _ in $(seq 1 10000); do process_alive "$WORKER_PID" || break; done
+  deadline=$(( $(now_epoch) + HANDOFF_WAIT ))
+  while [ "$(now_epoch)" -lt "$deadline" ]; do process_alive "$WORKER_PID" || break; done
   process_alive "$WORKER_PID" && kill -KILL "$WORKER_PID" 2>/dev/null || true
   fallback_cleanup
   rm -f "$OWNER_FILE" "$PID_FILE"
@@ -301,7 +303,8 @@ case "$SCENARIO" in
     ;;
 esac
 
-for _ in $(seq 1 10000); do
+deadline=$(( $(now_epoch) + HANDOFF_WAIT ))
+while [ "$(now_epoch)" -lt "$deadline" ]; do
   [ ! -e "$OWNER_FILE" ] && [ ! -e "$PID_FILE" ] && [ ! -d "$HANDOFF_DIR" ] && break
   if ! process_alive "$MONITOR_PID" && { [ -e "$OWNER_FILE" ] || [ -e "$PID_FILE" ] || [ -d "$HANDOFF_DIR" ]; }; then break; fi
 done
