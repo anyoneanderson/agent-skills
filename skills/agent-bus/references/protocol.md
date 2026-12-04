@@ -24,22 +24,26 @@ Override the root directory with `AGENT_BUS_HOME` when testing or isolating envi
 
 ## 2. Liveness and PID-Reuse Protection
 
-1. **Hook registration (`SessionStart`, `UserPromptSubmit`, `PreInvocation`, `Stop`)**: walks up to 5 parent hops via single-PID `ps -o ppid=,lstart=,comm= -p <pid>` to skip transient shells (`/bin/sh`, `zsh`, `bash`) and record the owning CLI PID plus its `lstart` timestamp (`procStart`).
+1. **Hook registration (`SessionStart`, `UserPromptSubmit`, `PreInvocation`, `Stop`)**: walks up to 5 parent hops via single-PID `ps -o ppid=,lstart=,comm= -p <pid>` under `LC_ALL=C` to skip transient shells (`/bin/sh`, `zsh`, `bash`) and record the owning CLI PID plus its `lstart` timestamp (`procStart`).
 2. **Session listing (`list`)**: checks `process.kill(pid, 0)` in sub-millisecond time with zero `ps` calls. Dead entries (`ESRCH`) have their `peer.json`, `wakeup.json`, and `listener.json` removed immediately.
-3. **Delivery check (`send` / `deliver-stdin`)**: verifies both `process.kill(pid, 0)` and single-PID `ps -o lstart= -p <pid>` against `peer.procStart` before writing to `inbox/` or connecting to a Unix socket, preventing misdelivery when the OS recycles a PID.
+3. **Delivery check (`send` / `deliver-stdin`)**: verifies both `process.kill(pid, 0)` and single-PID `ps -o lstart= -p <pid>` against `peer.procStart` before writing to disk or connecting to a Unix socket. If `ps` fails transiently while the PID is alive, delivery fails closed without deleting metadata; if `lstart` mismatches, stale files are removed and misdelivery to the recycled PID is prevented.
 
-## 3. Envelope Format and Deduplication
+## 3. Envelope Format, Wire Limit, and Race-Free Delivery
+
+Serialized message JSON payloads (both local and over SSH) are capped at **512 KiB** (`524,288` bytes) before dispatch.
 
 Delivered text uses the `<agent-bus-message>` envelope with an embedded `[agent-bus-id:<msgId>]` marker:
 
 ```xml
-<agent-bus-message from="claude-58a84adc@mac-dev" verified="true" cwd="/Users/alice/app" sent="2026-12-04T02:35:25.062Z"> [agent-bus-id:m-mx8dfpxh-c631ce30]
+<agent-bus-message from="claude-58a84adc@mac-dev" sender_check="local-pid" cwd="/Users/alice/app" sent="2026-12-04T02:35:25.062Z"> [agent-bus-id:m-mx8dfpxh-c631ce30]
 Please confirm whether the v2 pagination cursor is opaque base64.
 </agent-bus-message>
 ```
 
-- `verified="true"` means the sender's calling process tree owned the registered local peer record `<from.id>` at send time.
-- When direct wakeup injects the envelope via Claude's Unix socket or `codex queue`, the subsequent `UserPromptSubmit` hook sees `[agent-bus-id:<msgId>]` in its stdin payload and moves `inbox/<msgId>.json` to `archive/` without emitting duplicate `additionalContext`.
+- `sender_check="local-pid"`: the sender ran on the same machine and its calling process tree owned the registered local peer `<from.id>` at send time.
+- `sender_check="ssh-host-key"`: `ssh-endpoint.sh --from-host <alias>` authenticated the remote OS account's bus key and stamped `<from.host>`, while `<from.id>` remains self-reported within that remote account.
+- `sender_check="unverified"`: neither local-PID ownership nor `--from-host` SSH attribution was established.
+- **Race-free wakeup vs. hook claim**: `deliverLocal` attempts direct wakeup (Claude socket or `codex queue`) *before* placing a file in `inbox/`. When direct wakeup confirms delivery (`wake.ok === true`), the message is written directly to `archive/` so a concurrent ordinary user prompt cannot claim and double-inject it. Only when direct wakeup is unavailable, refused, or unconfirmed (`wake.ok === false`) is the message written to `inbox/`, where hooks claim files via atomic `rename(inbox -> archive)` and skip any `[agent-bus-id:<msgId>]` already present in stdin.
 
 ## 4. Hook Output Contracts by Client
 

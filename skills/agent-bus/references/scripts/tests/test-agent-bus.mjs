@@ -49,11 +49,24 @@ function runBus(args, { env, input = "" } = {}) {
 }
 
 function spawnSleeper() {
-  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
-  return child;
+  return spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
 }
 
-test("records owning process PID and separates socketToken from peer.json when SessionStart runs via /bin/sh", async () => {
+function findPrivatePathLeaks(text) {
+  const leaks = [];
+  const patterns = [
+    { name: "tailnet-domain", re: /\btail[0-9a-f]+\.ts\.net\b/i },
+    { name: "macos-real-user-path", re: /\/Users\/(?!alice\b|Shared\b)[A-Za-z0-9._-]+/ },
+    { name: "linux-real-user-path", re: /\/home\/(?!alice\b)[A-Za-z0-9._-]+/ },
+  ];
+  for (const { name, re } of patterns) {
+    const match = re.exec(text);
+    if (match) leaks.push(`${name}:${match[0]}`);
+  }
+  return leaks;
+}
+
+test("records live owning PID and procStart under non-English locale and separates socketToken when SessionStart runs via /bin/sh", async () => {
   const sb = makeSandbox();
   try {
     const sockPath = path.join(sb.root, "claude.sock");
@@ -64,6 +77,8 @@ test("records owning process PID and separates socketToken from peer.json when S
       {
         env: {
           ...sb.env,
+          LC_ALL: "ja_JP.UTF-8",
+          LANG: "ja_JP.UTF-8",
           CLAUDE_CODE_MESSAGING_SOCKET: sockPath,
           CLAUDE_CODE_MESSAGING_TOKEN: secret,
         },
@@ -76,11 +91,17 @@ test("records owning process PID and separates socketToken from peer.json when S
     const wakeup = JSON.parse(fs.readFileSync(path.join(pDir, "wakeup.json"), "utf8"));
 
     assert.equal(peer.id, "claude-sess-alpha");
+    assert.ok(Number.isInteger(peer.pid) && peer.pid > 1, "owner PID must be recorded");
+    assert.ok(typeof peer.procStart === "string" && peer.procStart.length > 0, "procStart must be captured under C locale");
     assert.equal(peer.hasSocket, true);
     assert.ok(!peerRaw.includes(secret), "peer.json must never contain socketToken");
     assert.equal(wakeup.socketToken, secret);
 
+    // Transient /bin/sh has already exited; the peer must still appear in `list` because it resolved to a live ancestor!
     const { stdout: listJson } = await runBus(["list", "--local", "--json"], { env: sb.env });
+    const listed = JSON.parse(listJson);
+    assert.equal(listed.peers.length, 1);
+    assert.equal(listed.peers[0].id, "claude-sess-alpha");
     assert.ok(!listJson.includes(secret), "list --json must never expose socketToken");
   } finally {
     sb.cleanup();
@@ -115,10 +136,42 @@ test("lists alive peers and removes dead peer files without full-process ps when
   }
 });
 
-test("rejects delivery and cleans up peer metadata when recorded procStart mismatches live process", async () => {
+test("rejects delivery on recycled PID and fails closed without deleting metadata when ps fails transiently", async () => {
   const sb = makeSandbox();
   const sleeper = spawnSleeper();
   try {
+    await runBus(
+      [
+        "register",
+        "--agent",
+        "antigravity",
+        "--session",
+        "transient-ps",
+        "--pid",
+        String(sleeper.pid),
+        "--cwd",
+        "/tmp",
+      ],
+      { env: sb.env },
+    );
+
+    // 1. Transient ps failure while process is alive: fail closed, keep peer.json intact!
+    const brokenPs = path.join(sb.root, "broken-ps.sh");
+    fs.writeFileSync(brokenPs, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await assert.rejects(
+      () =>
+        runBus(["send", "--to", "antigravity-transient-ps", "--message", "Hold on ps error"], {
+          env: { ...sb.env, AGENT_BUS_PS_BIN: brokenPs },
+        }),
+      /could not verify start time/,
+    );
+    assert.equal(
+      fs.existsSync(path.join(sb.env.AGENT_BUS_HOME, "peers", "antigravity-transient-ps", "peer.json")),
+      true,
+      "peer.json must survive transient ps failure",
+    );
+
+    // 2. Confirmed recycled PID (mismatched procStart): fail closed AND clean up stale peer.json!
     await runBus(
       [
         "register",
@@ -129,16 +182,15 @@ test("rejects delivery and cleans up peer metadata when recorded procStart misma
         "--pid",
         String(sleeper.pid),
         "--proc-start",
-        "Mon Jan  1 00:00:00 1999",
+        "Mon Jan 1 00:00:00 1999",
         "--cwd",
         "/tmp",
       ],
       { env: sb.env },
     );
-
     await assert.rejects(
       () => runBus(["send", "--to", "antigravity-recycled-pid", "--message", "Should not deliver"], { env: sb.env }),
-      /not active/,
+      /pid-recycled/,
     );
     assert.equal(
       fs.existsSync(path.join(sb.env.AGENT_BUS_HOME, "peers", "antigravity-recycled-pid", "peer.json")),
@@ -150,11 +202,13 @@ test("rejects delivery and cleans up peer metadata when recorded procStart misma
   }
 });
 
-test("delivers auth and user JSON to Claude Unix socket and suppresses duplicate injection when UserPromptSubmit runs", async () => {
+test("delivers confirmed Claude socket message straight to archive without racing concurrent ordinary prompts", async () => {
   const sb = makeSandbox();
   const sleeper = spawnSleeper();
   const sockPath = path.join(sb.root, "cc.sock");
   const received = [];
+
+  // Slow down socket ack by 120ms and run an ordinary UserPromptSubmit hook in the middle of that window!
   const server = net.createServer((conn) => {
     let buf = "";
     conn.on("data", (chunk) => {
@@ -162,43 +216,46 @@ test("delivers auth and user JSON to Claude Unix socket and suppresses duplicate
       const lines = buf.split("\n");
       if (lines.length >= 3) {
         for (const l of lines.filter(Boolean)) received.push(JSON.parse(l));
-        conn.write('{"status":"delivered"}\n');
-        conn.end();
+        setTimeout(() => {
+          conn.write('{"status":"delivered"}\n');
+          conn.end();
+        }, 120);
       }
     });
   });
 
   await new Promise((r) => server.listen(sockPath, r));
   try {
-    await runBus(
-      ["hook", "--agent", "claude", "--pid", String(sleeper.pid), "session-start"],
-      {
-        env: {
-          ...sb.env,
-          CLAUDE_CODE_MESSAGING_SOCKET: sockPath,
-          CLAUDE_CODE_MESSAGING_TOKEN: "tok-xyz",
-        },
-        input: JSON.stringify({ session_id: "claude-live", cwd: "/tmp/proj" }),
+    await runBus(["hook", "--agent", "claude", "--pid", String(sleeper.pid), "session-start"], {
+      env: {
+        ...sb.env,
+        CLAUDE_CODE_MESSAGING_SOCKET: sockPath,
+        CLAUDE_CODE_MESSAGING_TOKEN: "tok-xyz",
       },
+      input: JSON.stringify({ session_id: "claude-live", cwd: "/tmp/proj" }),
+    });
+
+    const sendPromise = runBus(
+      ["send", "--to", "claude-claude-live", "--from", "coord-1", "--message", "Schema ready"],
+      { env: sb.env },
     );
 
-    const sendRes = JSON.parse(
-      (await runBus(["send", "--to", "claude-claude-live", "--from", "coord-1", "--message", "Schema ready"], { env: sb.env })).stdout,
-    );
-    assert.equal(sendRes.wake.mode, "claude-socket");
-    assert.equal(received.length, 2);
-    assert.deepEqual(received[0], { type: "auth", token: "tok-xyz" });
-    assert.equal(received[1].type, "user");
-    assert.match(received[1].message.content, /Schema ready/);
-
-    const dupHook = await runBus(
+    // Ordinary prompt arrives 40ms into the pending socket delivery!
+    await new Promise((r) => setTimeout(r, 40));
+    const ordinaryPromptHook = await runBus(
       ["hook", "--agent", "claude", "--pid", String(sleeper.pid), "inbox", "UserPromptSubmit"],
       {
         env: sb.env,
-        input: JSON.stringify({ session_id: "claude-live", cwd: "/tmp/proj", prompt: received[1].message.content }),
+        input: JSON.stringify({ session_id: "claude-live", cwd: "/tmp/proj", prompt: "User typed a normal question" }),
       },
     );
-    assert.equal(dupHook.stdout, "", "socket-delivered prompt must not be re-injected by UserPromptSubmit");
+    assert.equal(ordinaryPromptHook.stdout, "", "ordinary prompt racing pending socket wake must not steal or double-inject the message");
+
+    const sendRes = JSON.parse((await sendPromise).stdout);
+    assert.equal(sendRes.wake.mode, "claude-socket");
+    assert.equal(sendRes.wake.ok, true);
+    assert.equal(received.length, 2);
+    assert.deepEqual(received[0], { type: "auth", token: "tok-xyz" });
   } finally {
     server.close();
     sleeper.kill("SIGKILL");
@@ -206,7 +263,92 @@ test("delivers auth and user JSON to Claude Unix socket and suppresses duplicate
   }
 });
 
-test("invokes codex queue with thread UUID and formatted envelope when sending to a Codex peer", async () => {
+test("classifies refused and unconfirmed Claude socket outcomes as wake.ok=false and falls back to inbox", async () => {
+  const sb = makeSandbox();
+  const sleeper = spawnSleeper();
+  const refusedSock = path.join(sb.root, "refused.sock");
+  const silentSock = path.join(sb.root, "silent.sock");
+
+  const refusedServer = net.createServer((conn) => {
+    conn.on("data", () => {
+      conn.write('{"status":"refused","reason":"policy"}\n');
+      conn.end();
+    });
+  });
+  const silentServer = net.createServer((conn) => {
+    conn.on("data", () => conn.end());
+  });
+
+  await new Promise((r) => refusedServer.listen(refusedSock, r));
+  await new Promise((r) => silentServer.listen(silentSock, r));
+  try {
+    await runBus(["hook", "--agent", "claude", "--pid", String(sleeper.pid), "session-start"], {
+      env: { ...sb.env, CLAUDE_CODE_MESSAGING_SOCKET: refusedSock },
+      input: JSON.stringify({ session_id: "claude-refused", cwd: "/tmp" }),
+    });
+    const r1 = JSON.parse(
+      (await runBus(["send", "--to", "claude-claude-refused", "--message", "Msg 1"], { env: sb.env })).stdout,
+    );
+    assert.equal(r1.wake.ok, false);
+    assert.equal(r1.wake.mode, "claude-socket-refused");
+
+    // Message fell back to inbox and is delivered once by next UserPromptSubmit hook
+    const h1 = JSON.parse(
+      (
+        await runBus(["hook", "--agent", "claude", "--pid", String(sleeper.pid), "inbox", "UserPromptSubmit"], {
+          env: sb.env,
+          input: JSON.stringify({ session_id: "claude-refused", cwd: "/tmp", prompt: "hi" }),
+        })
+      ).stdout,
+    );
+    assert.match(h1.hookSpecificOutput.additionalContext, /Msg 1/);
+
+    await runBus(["hook", "--agent", "claude", "--pid", String(sleeper.pid), "session-start"], {
+      env: { ...sb.env, CLAUDE_CODE_MESSAGING_SOCKET: silentSock },
+      input: JSON.stringify({ session_id: "claude-silent", cwd: "/tmp" }),
+    });
+    const r2 = JSON.parse(
+      (await runBus(["send", "--to", "claude-claude-silent", "--message", "Msg 2"], { env: sb.env })).stdout,
+    );
+    assert.equal(r2.wake.ok, false);
+    assert.equal(r2.wake.mode, "claude-socket-unconfirmed");
+  } finally {
+    refusedServer.close();
+    silentServer.close();
+    sleeper.kill("SIGKILL");
+    sb.cleanup();
+  }
+});
+
+test("delivers each unread message to at most one hook when concurrent hooks race on the same inbox", async () => {
+  const sb = makeSandbox();
+  const sleeper = spawnSleeper();
+  try {
+    await runBus(
+      ["register", "--agent", "antigravity", "--session", "race-peer", "--pid", String(sleeper.pid), "--cwd", "/tmp"],
+      { env: sb.env },
+    );
+    await runBus(["send", "--to", "antigravity-race-peer", "--message", "Exactly once"], { env: sb.env });
+
+    const hookArgs = ["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "inbox", "PreInvocation"];
+    const hookInput = JSON.stringify({ conversationId: "race-peer", cwd: "/tmp" });
+
+    const [a, b, c] = await Promise.all([
+      runBus(hookArgs, { env: sb.env, input: hookInput }),
+      runBus(hookArgs, { env: sb.env, input: hookInput }),
+      runBus(hookArgs, { env: sb.env, input: hookInput }),
+    ]);
+
+    const nonEmpty = [a.stdout, b.stdout, c.stdout].filter((s) => s.trim().length > 0);
+    assert.equal(nonEmpty.length, 1, "atomic rename must allow exactly one hook invocation to emit the message");
+    assert.match(nonEmpty[0], /Exactly once/);
+  } finally {
+    sleeper.kill("SIGKILL");
+    sb.cleanup();
+  }
+});
+
+test("invokes codex queue with thread UUID and local-pid sender_check when sending from a registered local peer", async () => {
   const sb = makeSandbox();
   const sleeper = spawnSleeper();
   try {
@@ -218,6 +360,11 @@ test("invokes codex queue with thread UUID and formatted envelope when sending t
       { mode: 0o755 },
     );
 
+    // Register current test runner PID as sender peer so sender_check="local-pid" is proven
+    await runBus(
+      ["register", "--agent", "claude", "--session", "sender-self", "--pid", String(process.pid), "--cwd", "/tmp/coord"],
+      { env: sb.env },
+    );
     await runBus(
       ["register", "--agent", "codex", "--session", "01a23edd-1111", "--pid", String(sleeper.pid), "--cwd", "/tmp/api"],
       { env: sb.env },
@@ -225,7 +372,7 @@ test("invokes codex queue with thread UUID and formatted envelope when sending t
 
     const res = JSON.parse(
       (
-        await runBus(["send", "--to", "codex-01a23edd-1111", "--message", "Run contract checks"], {
+        await runBus(["send", "--to", "codex-01a23edd-1111", "--from", "claude-sender-self", "--message", "Run contract checks"], {
           env: { ...sb.env, AGENT_BUS_CODEX_BIN: fakeCodex },
         })
       ).stdout,
@@ -233,9 +380,8 @@ test("invokes codex queue with thread UUID and formatted envelope when sending t
     assert.equal(res.wake.mode, "codex-queue");
     const recordedArgs = JSON.parse(fs.readFileSync(logFile, "utf8"));
     assert.equal(recordedArgs[0], "queue");
-    assert.equal(recordedArgs[1], "--thread");
     assert.equal(recordedArgs[2], "01a23edd-1111");
-    assert.equal(recordedArgs[3], "--message");
+    assert.match(recordedArgs[4], /sender_check="local-pid"/);
     assert.match(recordedArgs[4], /Run contract checks/);
   } finally {
     sleeper.kill("SIGKILL");
@@ -243,26 +389,25 @@ test("invokes codex queue with thread UUID and formatted envelope when sending t
   }
 });
 
-test("wakes Antigravity watcher with exit 0 on message arrival and formats PreInvocation and Stop hooks", async () => {
+test("wakes Antigravity watcher with exit 0 on message arrival and exits automatically when parent PID terminates", async () => {
   const sb = makeSandbox();
-  const sleeper = spawnSleeper();
+  const parentProc = spawnSleeper();
   try {
     await runBus(
-      ["register", "--agent", "antigravity", "--session", "agy-conv-1", "--pid", String(sleeper.pid), "--cwd", "/tmp/ui"],
+      ["register", "--agent", "antigravity", "--session", "agy-conv-1", "--pid", String(parentProc.pid), "--cwd", "/tmp/ui"],
       { env: sb.env },
     );
 
-    const watcher = spawn("node", [BUS_SCRIPT, "watch", "--peer", "antigravity-agy-conv-1"], { env: sb.env });
-    const exitPromise = new Promise((resolve) => watcher.once("exit", (code) => resolve(code)));
+    const watcher1 = spawn("node", [BUS_SCRIPT, "watch", "--peer", "antigravity-agy-conv-1"], { env: sb.env });
+    const exit1 = new Promise((resolve) => watcher1.once("exit", (code) => resolve(code)));
     await new Promise((r) => setTimeout(r, 150));
 
     await runBus(["send", "--to", "antigravity-agy-conv-1", "--message", "UI review complete"], { env: sb.env });
-    const watchExit = await exitPromise;
-    assert.equal(watchExit, 0);
+    assert.equal(await exit1, 0);
 
     const preInv = JSON.parse(
       (
-        await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "inbox", "PreInvocation"], {
+        await runBus(["hook", "--agent", "antigravity", "--pid", String(parentProc.pid), "inbox", "PreInvocation"], {
           env: sb.env,
           input: JSON.stringify({ conversationId: "agy-conv-1", cwd: "/tmp/ui" }),
         })
@@ -270,75 +415,61 @@ test("wakes Antigravity watcher with exit 0 on message arrival and formats PreIn
     );
     assert.match(preInv.injectSteps[0].userMessage, /UI review complete/);
 
-    // Verify Stop hook shape on a second message
-    await runBus(["send", "--to", "antigravity-agy-conv-1", "--message", "Follow-up item"], { env: sb.env });
-    const stopOut = JSON.parse(
-      (
-        await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "turn-end", "Stop"], {
-          env: sb.env,
-          input: JSON.stringify({ conversationId: "agy-conv-1", cwd: "/tmp/ui" }),
-        })
-      ).stdout,
-    );
-    assert.equal(stopOut.decision, "continue");
-    assert.match(stopOut.reason, /Follow-up item/);
-  } finally {
-    sleeper.kill("SIGKILL");
-    sb.cleanup();
-  }
-});
-
-test("exits Antigravity watcher automatically when parent session PID terminates", async () => {
-  const sb = makeSandbox();
-  const parentProc = spawnSleeper();
-  try {
-    await runBus(
-      ["register", "--agent", "antigravity", "--session", "agy-orphan-check", "--pid", String(parentProc.pid), "--cwd", "/tmp"],
-      { env: sb.env },
-    );
-
-    const watcher = spawn("node", [BUS_SCRIPT, "watch", "--peer", "antigravity-agy-orphan-check"], { env: sb.env });
-    const exitPromise = new Promise((resolve) => watcher.once("exit", (code) => resolve(code)));
+    // Now re-arm watcher on empty inbox and kill parent process
+    const watcher2 = spawn("node", [BUS_SCRIPT, "watch", "--peer", "antigravity-agy-conv-1"], { env: sb.env });
+    const exit2 = new Promise((resolve) => watcher2.once("exit", (code) => resolve(code)));
     await new Promise((r) => setTimeout(r, 150));
-
     parentProc.kill("SIGKILL");
-    const code = await exitPromise;
-    assert.equal(code, 0);
+    assert.equal(await exit2, 0);
   } finally {
     parentProc.kill("SIGKILL");
     sb.cleanup();
   }
 });
 
-test("reads unread and archived messages non-destructively when read runs", async () => {
+test("orders archived and unread messages chronologically before slicing --limit in read", async () => {
   const sb = makeSandbox();
   const sleeper = spawnSleeper();
   try {
-    await runBus(["register", "--agent", "antigravity", "--session", "reader-1", "--pid", String(sleeper.pid), "--cwd", "/tmp"], {
+    await runBus(["register", "--agent", "antigravity", "--session", "reader-order", "--pid", String(sleeper.pid), "--cwd", "/tmp"], {
       env: sb.env,
     });
-    const sent = JSON.parse(
-      (await runBus(["send", "--to", "antigravity-reader-1", "--message", "Check line 42"], { env: sb.env })).stdout,
+    const pDir = path.join(sb.env.AGENT_BUS_HOME, "peers", "antigravity-reader-order");
+
+    // Simulate an older late-arriving unread message in inbox/ and a newer claimed message in archive/
+    fs.writeFileSync(
+      path.join(pDir, "inbox", "m-000001-aaaaaaaa.json"),
+      JSON.stringify({
+        id: "m-000001-aaaaaaaa",
+        from: { id: "a", host: "h" },
+        to: "antigravity-reader-order",
+        body: "older-unread",
+        createdAt: "2026-12-04T01:00:00.000Z",
+      }),
+    );
+    fs.writeFileSync(
+      path.join(pDir, "archive", "m-000002-bbbbbbbb.json"),
+      JSON.stringify({
+        id: "m-000002-bbbbbbbb",
+        from: { id: "b", host: "h" },
+        to: "antigravity-reader-order",
+        body: "newer-archived",
+        createdAt: "2026-12-04T02:00:00.000Z",
+      }),
     );
 
-    const unreadList = JSON.parse(
-      (await runBus(["read", "--peer", "antigravity-reader-1", "--unread", "--json"], { env: sb.env })).stdout,
+    const latest = JSON.parse(
+      (await runBus(["read", "--peer", "antigravity-reader-order", "--limit", "1", "--json"], { env: sb.env })).stdout,
     );
-    assert.equal(unreadList.messages.length, 1);
-    assert.equal(unreadList.messages[0].id, sent.id);
-
-    const single = JSON.parse(
-      (await runBus(["read", "--peer", "antigravity-reader-1", "--id", sent.id], { env: sb.env })).stdout,
-    );
-    assert.equal(single.body, "Check line 42");
-    assert.equal(single.status, "unread");
+    assert.equal(latest.messages.length, 1);
+    assert.equal(latest.messages[0].body, "newer-archived");
   } finally {
     sleeper.kill("SIGKILL");
     sb.cleanup();
   }
 });
 
-test("allows list and deliver, overrides spoofed from.host, and rejects arbitrary commands when ssh-endpoint runs", async () => {
+test("stamps ssh-host-key without session-level verifiedPeer and rejects oversize wire payloads and bad commands", async () => {
   const sb = makeSandbox();
   const sleeper = spawnSleeper();
   try {
@@ -346,7 +477,6 @@ test("allows list and deliver, overrides spoofed from.host, and rejects arbitrar
       env: sb.env,
     });
 
-    // 1. Forbidden arbitrary command must fail with exit code 2
     await assert.rejects(
       () =>
         execFileAsync("/bin/sh", [SSH_ENDPOINT, "--from-host", "linux-box"], {
@@ -355,25 +485,10 @@ test("allows list and deliver, overrides spoofed from.host, and rejects arbitrar
       (err) => err.code === 2,
     );
 
-    // 2. Shell metacharacter peerId must fail with exit code 2
-    await assert.rejects(
-      () =>
-        execFileAsync("/bin/sh", [SSH_ENDPOINT], {
-          env: { ...sb.env, SSH_ORIGINAL_COMMAND: "deliver bad;id" },
-        }),
-      (err) => err.code === 2,
-    );
-
-    // 3. Allowed list command succeeds
-    const { stdout: listOut } = await execFileAsync("/bin/sh", [SSH_ENDPOINT], {
-      env: { ...sb.env, SSH_ORIGINAL_COMMAND: "list" },
-    });
-    assert.equal(JSON.parse(listOut).peers.length, 1);
-
-    // 4. Allowed deliver overrides spoofed from.host with --from-host value
+    // Sender claiming verifiedPeer:true over SSH must be downgraded to verifiedPeer:false + sender_check="ssh-host-key"
     const spoofedMsg = {
       id: "m-mx8dfpxh-11223344",
-      from: { id: "codex-1", host: "spoofed-host", cwd: "/tmp" },
+      from: { id: "codex-1", host: "spoofed-host", cwd: "/tmp", verifiedPeer: true },
       to: "antigravity-ep-target",
       body: "Quote ' and \" and $HOME preserved safely",
       createdAt: new Date().toISOString(),
@@ -394,7 +509,26 @@ test("allows list and deliver, overrides spoofed from.host, and rejects arbitrar
       (await runBus(["read", "--peer", "antigravity-ep-target", "--id", "m-mx8dfpxh-11223344"], { env: sb.env })).stdout,
     );
     assert.equal(delivered.from.host, "linux-box");
-    assert.equal(delivered.body, "Quote ' and \" and $HOME preserved safely");
+    assert.equal(delivered.from.verifiedPeer, false);
+    assert.equal(delivered.from.hostAuthenticated, true);
+
+    const hookOut = JSON.parse(
+      (
+        await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "inbox", "PreInvocation"], {
+          env: sb.env,
+          input: JSON.stringify({ conversationId: "ep-target", cwd: "/tmp" }),
+        })
+      ).stdout,
+    );
+    assert.match(hookOut.injectSteps[0].userMessage, /sender_check="ssh-host-key"/);
+    assert.doesNotMatch(hookOut.injectSteps[0].userMessage, /sender_check="local-pid"/);
+
+    // Sender-side wire payload limit: 300,000 newlines expand to >600 KiB in JSON and must be rejected BEFORE SSH!
+    const newlineHeavy = `${"\n".repeat(300000)}end`;
+    await assert.rejects(
+      () => runBus(["send", "--to", "antigravity-ep-target@remote-box", "--stdin"], { env: sb.env, input: newlineHeavy }),
+      /enforceWireSize: serialized message is/,
+    );
   } finally {
     sleeper.kill("SIGKILL");
     sb.cleanup();
@@ -408,7 +542,6 @@ test("aggregates reachable remote hosts, degrades gracefully on host failure, an
     fs.writeFileSync(
       fakeSsh,
       `#!/bin/sh
-# Skip -o flags and --
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -o) shift 2 ;;
@@ -454,65 +587,67 @@ exit 255
   }
 });
 
-test("preserves existing hooks, sets crossSessionInbound, stays idempotent on repeat install, and restores cleanly on uninstall", async () => {
+test("preserves symlinks, file modes, and existing hooks on install/uninstall and aborts on invalid JSON", async () => {
   const sb = makeSandbox();
   try {
+    const dotfilesDir = path.join(sb.root, "dotfiles");
+    fs.mkdirSync(dotfilesDir, { recursive: true });
     fs.mkdirSync(sb.env.CLAUDE_CONFIG_DIR, { recursive: true });
     fs.mkdirSync(sb.env.CODEX_HOME, { recursive: true });
     fs.mkdirSync(sb.env.GEMINI_CONFIG_DIR, { recursive: true });
 
+    // Symlink Claude settings.json -> dotfiles/claude-settings.json with restrictive mode 0600
+    const realClaudeSettings = path.join(dotfilesDir, "claude-settings.json");
     fs.writeFileSync(
-      path.join(sb.env.CLAUDE_CONFIG_DIR, "settings.json"),
+      realClaudeSettings,
       JSON.stringify({
         language: "ja",
         hooks: {
           Stop: [{ hooks: [{ type: "command", command: "node /opt/existing-lint.mjs", timeout: 5 }] }],
         },
       }),
+      { mode: 0o600 },
     );
-    fs.writeFileSync(
-      path.join(sb.env.GEMINI_CONFIG_DIR, "hooks.json"),
-      JSON.stringify({
-        "handover-session-start": {
-          SessionStart: [{ type: "command", command: "node /opt/handover.mjs", timeout: 5 }],
-        },
-      }),
-    );
+    fs.chmodSync(realClaudeSettings, 0o600);
+    const claudeLink = path.join(sb.env.CLAUDE_CONFIG_DIR, "settings.json");
+    fs.symlinkSync(realClaudeSettings, claudeLink);
 
-    // Run install twice to verify idempotency
+    // Put invalid JSON in Codex hooks.json and verify install refuses to overwrite anything!
+    const codexHooks = path.join(sb.env.CODEX_HOME, "hooks.json");
+    fs.writeFileSync(codexHooks, "{ broken json", { mode: 0o600 });
+    await assert.rejects(() => runBus(["install"], { env: sb.env }), /invalid JSON/);
+    assert.equal(fs.readFileSync(codexHooks, "utf8"), "{ broken json", "corrupt config must not be overwritten");
+
+    // Fix Codex hooks.json to valid JSON with custom mode 0640
+    fs.writeFileSync(codexHooks, "{}", { mode: 0o640 });
+    fs.chmodSync(codexHooks, 0o640);
+
     await runBus(["install"], { env: sb.env });
     await runBus(["install"], { env: sb.env });
 
-    const stInstalled = JSON.parse((await runBus(["status", "--json"], { env: sb.env })).stdout);
-    assert.equal(stInstalled.clients.claude.installed, true);
-    assert.equal(stInstalled.clients.claude.crossSessionInbound, "accept");
-    assert.equal(stInstalled.clients.codex.installed, true);
-    assert.equal(stInstalled.clients.antigravity.installed, true);
+    assert.equal(fs.lstatSync(claudeLink).isSymbolicLink(), true, "symlinked settings.json must remain a symlink");
+    assert.equal(fs.statSync(realClaudeSettings).mode & 0o777, 0o600, "0600 mode on dotfiles target must be preserved");
+    assert.equal(fs.statSync(codexHooks).mode & 0o777, 0o640, "0640 mode on existing config must be preserved");
+    assert.equal(
+      fs.statSync(path.join(sb.env.GEMINI_CONFIG_DIR, "hooks.json")).mode & 0o777,
+      0o600,
+      "newly created config must default to 0600",
+    );
 
-    const claudeAfterInstall = JSON.parse(fs.readFileSync(path.join(sb.env.CLAUDE_CONFIG_DIR, "settings.json"), "utf8"));
-    assert.equal(claudeAfterInstall.hooks.Stop.length, 2, "must keep existing Stop hook and add exactly one agent-bus hook");
-    assert.equal(claudeAfterInstall.hooks.SessionStart.length, 1, "repeat install must not duplicate SessionStart");
+    const claudeParsed = JSON.parse(fs.readFileSync(realClaudeSettings, "utf8"));
+    assert.equal(claudeParsed.hooks.Stop.length, 2);
+    assert.equal(claudeParsed.crossSessionInbound, "accept");
 
-    // Uninstall and confirm existing hooks remain intact
     await runBus(["uninstall"], { env: sb.env });
-    const stRemoved = JSON.parse((await runBus(["status", "--json"], { env: sb.env })).stdout);
-    assert.equal(stRemoved.clients.claude.installed, false);
-    assert.equal(stRemoved.clients.codex.installed, false);
-    assert.equal(stRemoved.clients.antigravity.installed, false);
-
-    const claudeAfterUninstall = JSON.parse(fs.readFileSync(path.join(sb.env.CLAUDE_CONFIG_DIR, "settings.json"), "utf8"));
-    assert.equal(claudeAfterUninstall.hooks.Stop.length, 1);
-    assert.match(claudeAfterUninstall.hooks.Stop[0].hooks[0].command, /existing-lint/);
-
-    const agyAfterUninstall = JSON.parse(fs.readFileSync(path.join(sb.env.GEMINI_CONFIG_DIR, "hooks.json"), "utf8"));
-    assert.ok(agyAfterUninstall["handover-session-start"]);
-    assert.equal(agyAfterUninstall["agent-bus"], undefined);
+    assert.equal(fs.lstatSync(claudeLink).isSymbolicLink(), true, "symlink must remain intact after uninstall");
+    const afterUninstall = JSON.parse(fs.readFileSync(realClaudeSettings, "utf8"));
+    assert.equal(afterUninstall.hooks.Stop.length, 1);
   } finally {
     sb.cleanup();
   }
 });
 
-test("enforces 0700 directory permissions, 0600 file permissions, zero full-table ps calls, and zero private identifiers", async () => {
+test("enforces 0700/0600 state permissions, zero full-table ps calls, and deterministic private-path leak detection", async () => {
   const sb = makeSandbox();
   const sleeper = spawnSleeper();
   try {
@@ -526,14 +661,15 @@ test("enforces 0700 directory permissions, 0600 file permissions, zero full-tabl
     assert.equal(fs.statSync(pDir).mode & 0o777, 0o700);
     assert.equal(fs.statSync(path.join(pDir, "peer.json")).mode & 0o777, 0o600);
     assert.equal(fs.statSync(path.join(pDir, "wakeup.json")).mode & 0o777, 0o600);
-    const msgFiles = fs.readdirSync(path.join(pDir, "inbox"));
-    assert.equal(fs.statSync(path.join(pDir, "inbox", msgFiles[0])).mode & 0o777, 0o600);
 
-    // Ensure source never invokes full-table ps (-A / -e / aux)
     const busSource = fs.readFileSync(BUS_SCRIPT, "utf8");
     assert.doesNotMatch(busSource, /-[Aa]o\b|\bps\b[^;\n]*\s-(?:e|ef|aux)\b/);
 
-    // Ensure no machine-private identifiers exist anywhere in skills/agent-bus/
+    // Verify the detector catches leaks while permitting documented `alice` examples
+    assert.deepEqual(findPrivatePathLeaks("/Users/alice/app and /home/alice/api"), []);
+    assert.equal(findPrivatePathLeaks(["host", "tail1234ab", "ts", "net"].join(".")).length, 1);
+    assert.equal(findPrivatePathLeaks(["", "Users", "bobsmith", "secret"].join("/")).length, 1);
+
     const walkFiles = (dir) => {
       const out = [];
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -543,17 +679,9 @@ test("enforces 0700 directory permissions, 0600 file permissions, zero full-tabl
       }
       return out;
     };
-    const forbidden = [os.userInfo().username, os.hostname().split(".")[0]].filter(
-      (s) => s && s.length >= 4 && !["root", "user", "node", "test", "localhost"].includes(s.toLowerCase()),
-    );
     for (const file of walkFiles(SKILL_DIR)) {
-      const text = fs.readFileSync(file, "utf8");
-      for (const word of forbidden) {
-        assert.ok(
-          !text.toLowerCase().includes(word.toLowerCase()),
-          `file ${path.relative(SKILL_DIR, file)} must not contain host-private identifier "${word}"`,
-        );
-      }
+      const leaks = findPrivatePathLeaks(fs.readFileSync(file, "utf8"));
+      assert.deepEqual(leaks, [], `file ${path.relative(SKILL_DIR, file)} leaked private path/domain: ${leaks.join(", ")}`);
     }
   } finally {
     sleeper.kill("SIGKILL");

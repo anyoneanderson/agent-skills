@@ -24,7 +24,7 @@ const MSG_FILE_RE = /^m-[0-9a-z]+-[0-9a-f]+\.json$/;
 const MARKER_RE = /\[agent-bus-id:(m-[0-9a-z]+-[0-9a-f]+)\]/g;
 const SUPPORTED_AGENTS = new Set(["claude", "codex", "antigravity"]);
 const SHELL_OR_WRAPPER_RE = /(?:^|\/)(?:sh|zsh|bash|dash|node|agy-hook-runner(?:\.mjs)?)$/;
-const MAX_STDIN_BYTES = 512 * 1024;
+const MAX_WIRE_BYTES = 512 * 1024;
 const ARCHIVE_LIMIT = 100;
 
 function busHome() {
@@ -65,17 +65,17 @@ function ensureDir(dir) {
   try {
     fs.chmodSync(dir, 0o700);
   } catch {
-    // Ignore chmod errors on filesystems that do not support POSIX modes.
+    // Ignore chmod errors on filesystems without POSIX permissions.
   }
   return dir;
 }
 
-function writeJsonAtomic(filePath, value) {
+function writeJsonAtomic(filePath, value, mode = 0o600) {
   ensureDir(path.dirname(filePath));
   const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode });
   try {
-    fs.chmodSync(tmp, 0o600);
+    fs.chmodSync(tmp, mode);
   } catch {
     // Ignore chmod errors on non-POSIX filesystems.
   }
@@ -104,21 +104,42 @@ function normalizeProcStart(value) {
   return typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
 }
 
+function psCommandEnv() {
+  return { ...process.env, LC_ALL: "C", LANG: "C" };
+}
+
+function psBin() {
+  return process.env.AGENT_BUS_PS_BIN?.trim() || "ps";
+}
+
+/**
+ * Query single-PID start time under C locale. Returns:
+ * - `{ state: "ok", lstart }` when `ps -p` succeeds with non-empty output
+ * - `{ state: "dead" }` when `ps -p` exits non-zero and `kill(pid, 0)` reports ESRCH
+ * - `{ state: "error" }` when `ps` fails or times out while the PID still exists
+ */
 function querySinglePidLstart(pid) {
-  if (process.env.AGENT_BUS_SKIP_PROCSTART_CHECK === "1") return "";
+  if (process.env.AGENT_BUS_SKIP_PROCSTART_CHECK === "1") {
+    return { state: "skipped", lstart: "" };
+  }
   try {
-    const out = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+    const out = execFileSync(psBin(), ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf8",
+      env: psCommandEnv(),
       timeout: 1000,
     });
-    return normalizeProcStart(out);
+    const normalized = normalizeProcStart(out);
+    if (!normalized) {
+      return isPidAlive(pid) ? { state: "error", lstart: "" } : { state: "dead", lstart: "" };
+    }
+    return { state: "ok", lstart: normalized };
   } catch {
-    return "";
+    return isPidAlive(pid) ? { state: "error", lstart: "" } : { state: "dead", lstart: "" };
   }
 }
 
 /**
- * Walk up to 5 parent hops using single-PID `ps -p` (never scanning all processes)
+ * Walk up to 5 parent hops using single-PID `ps -p` under LC_ALL=C (never scanning all processes)
  * so shell-wrapped hooks record the owning CLI process rather than transient `/bin/sh`.
  */
 function resolveOwnerProcess(startPid = process.ppid) {
@@ -126,11 +147,11 @@ function resolveOwnerProcess(startPid = process.ppid) {
   let best = { pid: startPid, procStart: "" };
   for (let hop = 0; hop < 5 && current > 1; hop += 1) {
     try {
-      const out = execFileSync("ps", ["-o", "ppid=,lstart=,comm=", "-p", String(current)], {
+      const out = execFileSync(psBin(), ["-o", "ppid=,lstart=,comm=", "-p", String(current)], {
         encoding: "utf8",
+        env: psCommandEnv(),
         timeout: 1000,
       }).trim();
-      // Format on macOS/Linux: "<ppid> <Day Mon DD HH:MM:SS YYYY> <comm>"
       const match = /^(\d+)\s+([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.+)$/.exec(out);
       if (!match) break;
       const ppid = Number(match[1]);
@@ -149,7 +170,8 @@ function resolveOwnerProcess(startPid = process.ppid) {
     }
   }
   if (!best.procStart && best.pid > 1) {
-    best.procStart = querySinglePidLstart(best.pid);
+    const fallback = querySinglePidLstart(best.pid);
+    if (fallback.state === "ok") best.procStart = fallback.lstart;
   }
   return best;
 }
@@ -159,8 +181,9 @@ function ancestorPids(startPid = process.ppid) {
   let current = startPid;
   for (let hop = 0; hop < 5 && current > 1; hop += 1) {
     try {
-      const out = execFileSync("ps", ["-o", "ppid=", "-p", String(current)], {
+      const out = execFileSync(psBin(), ["-o", "ppid=", "-p", String(current)], {
         encoding: "utf8",
+        env: psCommandEnv(),
         timeout: 1000,
       }).trim();
       const ppid = Number(out);
@@ -178,7 +201,7 @@ function readHostsConfig() {
   const cfg = readJson(path.join(busHome(), "hosts.json"));
   const fallbackSelf = os.hostname().split(".")[0].toLowerCase().replace(/[^a-z0-9._-]/g, "-") || "localhost";
   const self = cfg?.self && HOST_ALIAS_RE.test(cfg.self) ? cfg.self : fallbackSelf;
-  const remotes = cfg?.remotes && typeof cfg.remotes === "object" ? cfg.remotes : {};
+  const remotes = cfg?.remotes && typeof cfg?.remotes === "object" ? cfg.remotes : {};
   return { self, remotes };
 }
 
@@ -186,11 +209,18 @@ function localHostName() {
   return readHostsConfig().self;
 }
 
+function resolveSenderCheckMode(from) {
+  if (from?.transport === "ssh") {
+    return from?.hostAuthenticated === true ? "ssh-host-key" : "unverified";
+  }
+  return from?.verifiedPeer === true ? "local-pid" : "unverified";
+}
+
 function formatEnvelope(msg) {
   const sender = msg.from?.host ? `${msg.from.id}@${msg.from.host}` : msg.from?.id || "unknown";
-  const verifiedAttr = msg.from?.verifiedPeer === true ? ' verified="true"' : ' verified="false"';
-  const cwdAttr = msg.from?.cwd ? ` cwd="${String(msg.from.cwd).replace(/"/g, "")}"` : "";
-  return `<agent-bus-message from="${sender}"${verifiedAttr}${cwdAttr} sent="${msg.createdAt}"> [agent-bus-id:${msg.id}]\n${msg.body}\n</agent-bus-message>`;
+  const senderCheck = resolveSenderCheckMode(msg.from);
+  const cwdAttr = msg.from?.cwd ? ` cwd="${String(msg.from.cwd).replace(/["<>]/g, "")}"` : "";
+  return `<agent-bus-message from="${sender}" sender_check="${senderCheck}"${cwdAttr} sent="${msg.createdAt}"> [agent-bus-id:${msg.id}]\n${msg.body}\n</agent-bus-message>`;
 }
 
 function removeDeadPeerFiles(dir) {
@@ -230,10 +260,11 @@ function registerPeer({ agent, sessionId, pid, procStart, cwd, transcriptPath, s
     });
   }
 
-  const effectiveProcStart =
-    normalizeProcStart(procStart) ||
-    (sameOwner ? normalizeProcStart(existing?.procStart) : "") ||
-    querySinglePidLstart(pid);
+  let effectiveProcStart = normalizeProcStart(procStart) || (sameOwner ? normalizeProcStart(existing?.procStart) : "");
+  if (!effectiveProcStart && pid > 1) {
+    const queried = querySinglePidLstart(pid);
+    if (queried.state === "ok") effectiveProcStart = queried.lstart;
+  }
 
   const record = {
     id,
@@ -274,7 +305,6 @@ function listLocalPeers() {
     }
     const listener = readJson(path.join(dir, "listener.json"));
     const watching = Boolean(listener?.pid && isPidAlive(listener.pid));
-    // Never include socketPath or socketToken in peer listings.
     const { socketPath: _sp, socketToken: _st, ...publicPeer } = peer;
     alive.push({ ...publicPeer, watching });
   }
@@ -335,6 +365,30 @@ async function listAllPeers({ localOnly = false, cwdFilter = "", agentFilter = "
   return { peers: combined, errors };
 }
 
+function classifyClaudeSocketLine(rawLine) {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return undefined;
+  try {
+    const obj = JSON.parse(trimmed);
+    const tag = String(obj?.outcome ?? obj?.status ?? obj?.type ?? "").toLowerCase();
+    if (obj?.ok === false || obj?.error || ["refused", "held", "expired", "failed", "error", "rejected"].includes(tag)) {
+      return { ok: false, mode: `claude-socket-${tag || "rejected"}`, detail: trimmed.slice(0, 160) };
+    }
+    if (obj?.ok === true || ["delivered", "ok", "accepted", "queued"].includes(tag)) {
+      return { ok: true, mode: "claude-socket", detail: trimmed.slice(0, 160) };
+    }
+  } catch {
+    const lower = trimmed.toLowerCase();
+    if (lower.includes("refused") || lower.includes("error") || lower.includes("held")) {
+      return { ok: false, mode: "claude-socket-rejected", detail: trimmed.slice(0, 160) };
+    }
+    if (lower.includes("delivered") || lower === "ok") {
+      return { ok: true, mode: "claude-socket", detail: trimmed.slice(0, 160) };
+    }
+  }
+  return undefined;
+}
+
 function postClaudeSocket(sockPath, token, content, timeoutMs = 4000) {
   const lines = [JSON.stringify({ type: "user", message: { role: "user", content } })];
   if (token) lines.unshift(JSON.stringify({ type: "auth", token }));
@@ -342,6 +396,7 @@ function postClaudeSocket(sockPath, token, content, timeoutMs = 4000) {
 
   return new Promise((resolve) => {
     let settled = false;
+    let connected = false;
     let replyBuf = "";
     const socket = net.createConnection(sockPath);
     const finish = (result) => {
@@ -352,20 +407,49 @@ function postClaudeSocket(sockPath, token, content, timeoutMs = 4000) {
       socket.destroy();
       resolve(result);
     };
-    const overallTimer = setTimeout(() => finish({ ok: true, mode: "claude-socket-timeout-ack" }), timeoutMs);
+    const overallTimer = setTimeout(() => {
+      finish(
+        connected
+          ? { ok: false, mode: "claude-socket-unconfirmed", detail: "timed out awaiting ack" }
+          : { ok: false, mode: "claude-socket-timeout", error: "connection timed out" },
+      );
+    }, timeoutMs);
     let graceTimer;
     socket.on("connect", () => {
+      connected = true;
       socket.write(payload);
-      graceTimer = setTimeout(() => finish({ ok: true, mode: "claude-socket" }), 300);
+      graceTimer = setTimeout(
+        () => finish({ ok: false, mode: "claude-socket-unconfirmed", detail: "no ack before grace timeout" }),
+        400,
+      );
     });
     socket.on("data", (chunk) => {
       replyBuf += chunk.toString("utf8");
-      if (replyBuf.includes("\n")) {
-        finish({ ok: true, mode: "claude-socket", detail: replyBuf.trim().slice(0, 160) });
+      const parts = replyBuf.split("\n");
+      replyBuf = parts.pop() ?? "";
+      for (const line of parts) {
+        const classified = classifyClaudeSocketLine(line);
+        if (classified) {
+          finish(classified);
+          return;
+        }
       }
     });
     socket.on("error", (err) => finish({ ok: false, mode: "claude-socket-error", error: err.message }));
-    socket.on("close", () => finish({ ok: true, mode: "claude-socket" }));
+    socket.on("close", () => {
+      if (replyBuf.trim()) {
+        const classified = classifyClaudeSocketLine(replyBuf);
+        if (classified) {
+          finish(classified);
+          return;
+        }
+      }
+      finish(
+        connected
+          ? { ok: false, mode: "claude-socket-unconfirmed", detail: "socket closed without ack" }
+          : { ok: false, mode: "claude-socket-error", error: "socket closed before connect" },
+      );
+    });
   });
 }
 
@@ -406,17 +490,25 @@ async function wakeCodexQueue(threadId, formattedText) {
 function verifyPeerProcessIdentity(dir, peer) {
   if (!peer || !isPidAlive(peer.pid)) {
     removeDeadPeerFiles(dir);
-    return false;
+    return { ok: false, reason: "not-running" };
   }
   const recordedStart = normalizeProcStart(peer.procStart);
   if (recordedStart && process.env.AGENT_BUS_SKIP_PROCSTART_CHECK !== "1") {
-    const liveStart = querySinglePidLstart(peer.pid);
-    if (liveStart && liveStart !== recordedStart) {
+    const queried = querySinglePidLstart(peer.pid);
+    if (queried.state === "dead") {
       removeDeadPeerFiles(dir);
-      return false;
+      return { ok: false, reason: "not-running" };
+    }
+    if (queried.state === "error") {
+      // Keep metadata intact on transient ps failure, but fail closed rather than trusting PID alone.
+      return { ok: false, reason: "process-identity-unverifiable" };
+    }
+    if (queried.state === "ok" && queried.lstart !== recordedStart) {
+      removeDeadPeerFiles(dir);
+      return { ok: false, reason: "pid-recycled" };
     }
   }
-  return true;
+  return { ok: true };
 }
 
 function pruneArchive(dir) {
@@ -433,57 +525,96 @@ function pruneArchive(dir) {
   }
 }
 
+function enforceWireSize(msg) {
+  const encoded = `${JSON.stringify(msg)}\n`;
+  const byteLen = Buffer.byteLength(encoded, "utf8");
+  if (byteLen > MAX_WIRE_BYTES) {
+    throw new Error(`enforceWireSize: serialized message is ${byteLen} bytes (limit ${MAX_WIRE_BYTES} bytes)`);
+  }
+  return encoded;
+}
+
+/**
+ * Deliver a message locally while preventing duplicate injection between direct wakeup
+ * and concurrent ordinary prompts:
+ * - Attempt direct wakeup (Claude socket or `codex queue`) BEFORE exposing the file in `inbox/`.
+ * - When direct wakeup is confirmed (`wake.ok === true`), record the message directly in `archive/`
+ *   so an ordinary prompt racing in parallel cannot claim and inject it a second time.
+ * - When direct wakeup is unavailable, refused, or unconfirmed (`wake.ok === false`), place the
+ *   message in `inbox/` so the next turn-boundary hook claims it (with `[agent-bus-id:...]`
+ *   marker deduplication guarding unconfirmed socket writes).
+ */
 async function deliverLocal(targetPeerId, msg) {
+  enforceWireSize(msg);
   const dir = peerDir(targetPeerId);
   const peer = readJson(path.join(dir, "peer.json"));
-  if (!verifyPeerProcessIdentity(dir, peer)) {
-    throw new Error(`deliverLocal: target peer "${targetPeerId}" is not active on ${localHostName()}`);
+  const check = verifyPeerProcessIdentity(dir, peer);
+  if (!check.ok) {
+    if (check.reason === "process-identity-unverifiable") {
+      throw new Error(
+        `deliverLocal: could not verify start time for peer "${targetPeerId}" (pid=${peer?.pid}); retry delivery`,
+      );
+    }
+    throw new Error(`deliverLocal: target peer "${targetPeerId}" is not active on ${localHostName()} (${check.reason})`);
   }
 
   const inbox = ensureDir(path.join(dir, "inbox"));
-  ensureDir(path.join(dir, "archive"));
-  writeJsonAtomic(path.join(inbox, `${msg.id}.json`), msg);
-
+  const archive = ensureDir(path.join(dir, "archive"));
   const formatted = formatEnvelope(msg);
-  let wake = { ok: true, mode: "inbox-queued" };
 
   if (peer.agent === "claude") {
     const wakeup = readJson(path.join(dir, "wakeup.json"));
     if (wakeup?.socketPath && fs.existsSync(wakeup.socketPath)) {
-      wake = await postClaudeSocket(wakeup.socketPath, wakeup.socketToken, formatted);
+      const wake = await postClaudeSocket(wakeup.socketPath, wakeup.socketToken, formatted);
+      if (wake.ok) {
+        writeJsonAtomic(path.join(archive, `${msg.id}.json`), msg);
+        pruneArchive(dir);
+        return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake };
+      }
+      writeJsonAtomic(path.join(inbox, `${msg.id}.json`), msg);
+      return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake };
     }
-  } else if (peer.agent === "codex" && peer.sessionId) {
-    wake = await wakeCodexQueue(peer.sessionId, formatted);
-  } else if (peer.agent === "antigravity") {
+    writeJsonAtomic(path.join(inbox, `${msg.id}.json`), msg);
+    return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: { ok: true, mode: "inbox-queued" } };
+  }
+
+  if (peer.agent === "codex" && peer.sessionId) {
+    const wake = await wakeCodexQueue(peer.sessionId, formatted);
+    if (wake.ok) {
+      writeJsonAtomic(path.join(archive, `${msg.id}.json`), msg);
+      pruneArchive(dir);
+      return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake };
+    }
+    writeJsonAtomic(path.join(inbox, `${msg.id}.json`), msg);
+    return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake };
+  }
+
+  writeJsonAtomic(path.join(inbox, `${msg.id}.json`), msg);
+  if (peer.agent === "antigravity") {
     const listener = readJson(path.join(dir, "listener.json"));
-    wake = {
+    return {
       ok: true,
-      mode: listener?.pid && isPidAlive(listener.pid) ? "agy-watcher-armed" : "agy-inbox-queued",
+      id: msg.id,
+      to: targetPeerId,
+      host: localHostName(),
+      wake: {
+        ok: true,
+        mode: listener?.pid && isPidAlive(listener.pid) ? "agy-watcher-armed" : "agy-inbox-queued",
+      },
     };
   }
 
-  return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake };
+  return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: { ok: true, mode: "inbox-queued" } };
 }
 
-function archiveMessage(id, msgId) {
-  if (!MSG_ID_RE.test(msgId)) return;
-  const dir = peerDir(id);
-  const src = path.join(dir, "inbox", `${msgId}.json`);
-  const dst = path.join(dir, "archive", `${msgId}.json`);
-  try {
-    if (fs.existsSync(src)) {
-      ensureDir(path.join(dir, "archive"));
-      fs.renameSync(src, dst);
-      pruneArchive(dir);
-    }
-  } catch {
-    // Ignore concurrent claim race.
-  }
-}
-
+/**
+ * Atomically claim unread messages by renaming `inbox/<file>` -> `archive/<file>` FIRST.
+ * Only the single process whose POSIX `rename` succeeds reads and emits that message.
+ */
 function claimUnreadMessages(id, alreadyDeliveredIds = new Set()) {
   const dir = peerDir(id);
   const inbox = path.join(dir, "inbox");
+  const archive = ensureDir(path.join(dir, "archive"));
   let files = [];
   try {
     files = fs.readdirSync(inbox).filter((f) => MSG_FILE_RE.test(f)).sort();
@@ -492,12 +623,28 @@ function claimUnreadMessages(id, alreadyDeliveredIds = new Set()) {
   }
 
   const claimed = [];
+  let movedAny = false;
   for (const file of files) {
-    const msg = readJson(path.join(inbox, file));
+    const src = path.join(inbox, file);
+    const dst = path.join(archive, file);
+    try {
+      fs.renameSync(src, dst);
+      movedAny = true;
+    } catch (err) {
+      if (err?.code === "ENOENT") {
+        // Another concurrent hook invocation claimed this file first.
+        continue;
+      }
+      throw new Error(`claimUnreadMessages: failed to claim "${file}" for "${id}": ${err.message}`);
+    }
+    const msg = readJson(dst);
     if (!msg?.id) continue;
-    archiveMessage(id, msg.id);
     if (alreadyDeliveredIds.has(msg.id)) continue;
     claimed.push(msg);
+  }
+
+  if (movedAny) {
+    pruneArchive(dir);
   }
   return claimed;
 }
@@ -512,6 +659,7 @@ function resolveSenderMetadata(explicitFrom) {
       host: localHostName(),
       cwd: matched?.cwd || process.cwd(),
       verifiedPeer: Boolean(matched),
+      transport: "local",
     };
   }
   const autoMatched = localPeers.find((p) => ancestors.has(p.pid));
@@ -521,6 +669,7 @@ function resolveSenderMetadata(explicitFrom) {
       host: localHostName(),
       cwd: autoMatched.cwd || process.cwd(),
       verifiedPeer: true,
+      transport: "local",
     };
   }
   return {
@@ -528,10 +677,11 @@ function resolveSenderMetadata(explicitFrom) {
     host: localHostName(),
     cwd: process.cwd(),
     verifiedPeer: false,
+    transport: "local",
   };
 }
 
-async function readStdinRaw(maxBytes = MAX_STDIN_BYTES) {
+async function readStdinRaw(maxBytes = MAX_WIRE_BYTES) {
   const chunks = [];
   let total = 0;
   for await (const chunk of process.stdin) {
@@ -596,7 +746,13 @@ async function handleHook(flags, positional) {
   const info = extractSessionInfo(input);
 
   const owner = flags.pid
-    ? { pid: Number(flags.pid), procStart: flags["proc-start"] || querySinglePidLstart(Number(flags.pid)) }
+    ? {
+        pid: Number(flags.pid),
+        procStart:
+          typeof flags["proc-start"] === "string"
+            ? flags["proc-start"]
+            : querySinglePidLstart(Number(flags.pid)).lstart,
+      }
     : resolveOwnerProcess();
 
   const peer = registerPeer({
@@ -659,6 +815,8 @@ async function handleSend(flags) {
     createdAt: new Date().toISOString(),
   };
 
+  const wirePayload = enforceWireSize(msg);
+
   if (targetHost === localHostName()) {
     const res = await deliverLocal(targetPeerId, msg);
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
@@ -690,11 +848,17 @@ async function handleSend(flags) {
         }
       },
     );
-    child.stdin.write(`${JSON.stringify(msg)}\n`);
+    child.stdin.write(wirePayload);
     child.stdin.end();
   });
 
   process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+}
+
+function compareMessagesChronologically(a, b) {
+  const timeCmp = String(a?.createdAt || "").localeCompare(String(b?.createdAt || ""));
+  if (timeCmp !== 0) return timeCmp;
+  return String(a?.id || "").localeCompare(String(b?.id || ""));
 }
 
 function handleRead(flags) {
@@ -720,9 +884,11 @@ function handleRead(flags) {
       .filter(Boolean);
   };
 
-  const all = unreadOnly
-    ? collectFrom("inbox", "unread")
-    : [...collectFrom("archive", "archived"), ...collectFrom("inbox", "unread")];
+  const all = (
+    unreadOnly
+      ? collectFrom("inbox", "unread")
+      : [...collectFrom("archive", "archived"), ...collectFrom("inbox", "unread")]
+  ).sort(compareMessagesChronologically);
 
   if (targetMsgId) {
     if (!MSG_ID_RE.test(targetMsgId)) {
@@ -831,6 +997,81 @@ function isManagedHookCommand(cmd) {
   return typeof cmd === "string" && cmd.includes("agent-bus.mjs") && cmd.includes(" hook ");
 }
 
+/**
+ * Resolve symlinks and read existing JSON config strictly:
+ * - Missing file (`ENOENT`) returns `{ targetPath, data: {}, mode: 0o600, exists: false }`.
+ * - Symlinks resolve to their real target path so dotfile links are never detached on atomic rename.
+ * - Corrupt JSON or unreadable files throw instead of silently overwriting user settings with `{}`.
+ */
+function readConfigJsonStrict(filePath) {
+  let targetPath = filePath;
+  let lstat;
+  try {
+    lstat = fs.lstatSync(filePath);
+  } catch (err) {
+    if (err?.code === "ENOENT") {
+      return { targetPath, data: {}, mode: 0o600, exists: false };
+    }
+    throw new Error(`readConfigJsonStrict: cannot stat "${filePath}": ${err.message}`);
+  }
+
+  if (lstat.isSymbolicLink()) {
+    try {
+      targetPath = fs.realpathSync(filePath);
+    } catch (err) {
+      if (err?.code === "ENOENT") {
+        // Follow one level if symlink points to a not-yet-created dotfile target.
+        const linkTarget = fs.readlinkSync(filePath);
+        targetPath = path.resolve(path.dirname(filePath), linkTarget);
+        return { targetPath, data: {}, mode: 0o600, exists: false };
+      }
+      throw new Error(`readConfigJsonStrict: cannot resolve symlink "${filePath}": ${err.message}`);
+    }
+  }
+
+  let stat;
+  try {
+    stat = fs.statSync(targetPath);
+  } catch (err) {
+    if (err?.code === "ENOENT") {
+      return { targetPath, data: {}, mode: 0o600, exists: false };
+    }
+    throw new Error(`readConfigJsonStrict: cannot stat target "${targetPath}": ${err.message}`);
+  }
+
+  let raw;
+  try {
+    raw = fs.readFileSync(targetPath, "utf8");
+  } catch (err) {
+    throw new Error(`readConfigJsonStrict: cannot read "${targetPath}": ${err.message}`);
+  }
+
+  let parsed;
+  try {
+    parsed = raw.trim() ? JSON.parse(raw) : {};
+  } catch (err) {
+    throw new Error(`readConfigJsonStrict: invalid JSON in "${targetPath}" (refusing to overwrite): ${err.message}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`readConfigJsonStrict: root of "${targetPath}" must be a JSON object`);
+  }
+
+  const mode = stat.mode & 0o777 || 0o600;
+  return { targetPath, data: parsed, mode, exists: true };
+}
+
+function writeConfigJsonPreservingMode(targetPath, obj, mode = 0o600) {
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
+  const tmp = `${targetPath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, { mode });
+  try {
+    fs.chmodSync(tmp, mode);
+  } catch {
+    // Ignore chmod errors on non-POSIX filesystems.
+  }
+  fs.renameSync(tmp, targetPath);
+}
+
 function upsertStdEventHooks(rootObj, agent, scriptPath) {
   const hooks = rootObj.hooks && typeof rootObj.hooks === "object" ? { ...rootObj.hooks } : {};
   const specs = [
@@ -891,48 +1132,47 @@ function parseClientSelection(raw) {
   return list;
 }
 
-function writeConfigJson(filePath, obj) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`);
-  fs.renameSync(tmp, filePath);
-}
-
 function handleInstall(flags) {
   const clients = parseClientSelection(flags.clients);
   const paths = configPaths();
   const scriptPath = selfScriptPath();
   const updated = [];
 
+  // Read and validate all selected config files before writing any of them.
+  const loaded = {};
+  for (const c of clients) {
+    loaded[c] = readConfigJsonStrict(paths[c]);
+  }
+
   if (clients.includes("claude")) {
-    const current = readJson(paths.claude) || {};
-    const next = upsertStdEventHooks(current, "claude", scriptPath);
+    const { targetPath, data, mode } = loaded.claude;
+    const next = upsertStdEventHooks(data, "claude", scriptPath);
     if (next.crossSessionInbound === undefined) {
       next.crossSessionInbound = "accept";
     }
-    writeConfigJson(paths.claude, next);
-    updated.push({ client: "claude", path: paths.claude, crossSessionInbound: next.crossSessionInbound });
+    writeConfigJsonPreservingMode(targetPath, next, mode);
+    updated.push({ client: "claude", path: paths.claude, targetPath, crossSessionInbound: next.crossSessionInbound });
   }
 
   if (clients.includes("codex")) {
-    const current = readJson(paths.codex) || {};
-    const next = upsertStdEventHooks(current, "codex", scriptPath);
-    writeConfigJson(paths.codex, next);
-    updated.push({ client: "codex", path: paths.codex });
+    const { targetPath, data, mode } = loaded.codex;
+    const next = upsertStdEventHooks(data, "codex", scriptPath);
+    writeConfigJsonPreservingMode(targetPath, next, mode);
+    updated.push({ client: "codex", path: paths.codex, targetPath });
   }
 
   if (clients.includes("antigravity")) {
-    const current = readJson(paths.antigravity) || {};
+    const { targetPath, data, mode } = loaded.antigravity;
     const next = {
-      ...current,
+      ...data,
       "agent-bus": {
         SessionStart: [{ type: "command", command: `node "${scriptPath}" hook --agent antigravity session-start`, timeout: 10 }],
         PreInvocation: [{ type: "command", command: `node "${scriptPath}" hook --agent antigravity inbox PreInvocation`, timeout: 10 }],
         Stop: [{ type: "command", command: `node "${scriptPath}" hook --agent antigravity turn-end Stop`, timeout: 10 }],
       },
     };
-    writeConfigJson(paths.antigravity, next);
-    updated.push({ client: "antigravity", path: paths.antigravity });
+    writeConfigJsonPreservingMode(targetPath, next, mode);
+    updated.push({ client: "antigravity", path: paths.antigravity, targetPath });
   }
 
   ensureDir(busHome());
@@ -945,24 +1185,29 @@ function handleUninstall(flags) {
   const paths = configPaths();
   const updated = [];
 
-  if (clients.includes("claude") && fs.existsSync(paths.claude)) {
-    const current = readJson(paths.claude) || {};
-    writeConfigJson(paths.claude, removeStdEventHooks(current));
-    updated.push({ client: "claude", path: paths.claude });
+  const loaded = {};
+  for (const c of clients) {
+    loaded[c] = readConfigJsonStrict(paths[c]);
   }
 
-  if (clients.includes("codex") && fs.existsSync(paths.codex)) {
-    const current = readJson(paths.codex) || {};
-    writeConfigJson(paths.codex, removeStdEventHooks(current));
-    updated.push({ client: "codex", path: paths.codex });
+  if (clients.includes("claude") && loaded.claude.exists) {
+    const { targetPath, data, mode } = loaded.claude;
+    writeConfigJsonPreservingMode(targetPath, removeStdEventHooks(data), mode);
+    updated.push({ client: "claude", path: paths.claude, targetPath });
   }
 
-  if (clients.includes("antigravity") && fs.existsSync(paths.antigravity)) {
-    const current = readJson(paths.antigravity) || {};
-    const next = { ...current };
+  if (clients.includes("codex") && loaded.codex.exists) {
+    const { targetPath, data, mode } = loaded.codex;
+    writeConfigJsonPreservingMode(targetPath, removeStdEventHooks(data), mode);
+    updated.push({ client: "codex", path: paths.codex, targetPath });
+  }
+
+  if (clients.includes("antigravity") && loaded.antigravity.exists) {
+    const { targetPath, data, mode } = loaded.antigravity;
+    const next = { ...data };
     delete next["agent-bus"];
-    writeConfigJson(paths.antigravity, next);
-    updated.push({ client: "antigravity", path: paths.antigravity });
+    writeConfigJsonPreservingMode(targetPath, next, mode);
+    updated.push({ client: "antigravity", path: paths.antigravity, targetPath });
   }
 
   process.stdout.write(`${JSON.stringify({ ok: true, action: "uninstall", updated }, null, 2)}\n`);
@@ -1098,10 +1343,22 @@ async function main() {
     if (!msg?.id || !MSG_ID_RE.test(msg.id) || typeof msg.body !== "string") {
       throw new Error("deliver-stdin: invalid message JSON payload");
     }
-    if (typeof flags["from-host"] === "string" && flags["from-host"].length > 0) {
-      const trustedHost = validateHostAlias(flags["from-host"]);
-      msg.from = { ...(msg.from || {}), host: trustedHost };
-    }
+    // Cross-host SSH authenticates the remote OS account's SSH key (`--from-host`), never a specific remote session PID.
+    const hasTrustedHost = typeof flags["from-host"] === "string" && flags["from-host"].length > 0;
+    const effectiveHost = hasTrustedHost
+      ? validateHostAlias(flags["from-host"])
+      : msg.from?.host && HOST_ALIAS_RE.test(msg.from.host)
+        ? msg.from.host
+        : "remote";
+    const senderId = msg.from?.id && PEER_ID_RE.test(msg.from.id) ? msg.from.id : "remote-peer";
+    msg.from = {
+      id: senderId,
+      host: effectiveHost,
+      ...(typeof msg.from?.cwd === "string" ? { cwd: msg.from.cwd } : {}),
+      verifiedPeer: false,
+      transport: "ssh",
+      hostAuthenticated: hasTrustedHost,
+    };
     const res = await deliverLocal(targetPeerId, msg);
     process.stdout.write(`${JSON.stringify(res)}\n`);
     return;

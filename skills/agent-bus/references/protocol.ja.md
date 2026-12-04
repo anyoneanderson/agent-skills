@@ -24,22 +24,26 @@
 
 ## 2. 生存確認と PID 再利用への保護
 
-1. **フック登録時（`SessionStart`、`UserPromptSubmit`、`PreInvocation`、`Stop`）**：単一 PID 指定の `ps -o ppid=,lstart=,comm= -p <pid>` で最大5段まで親をたどり、短命なシェル（`/bin/sh`、`zsh`、`bash`）を飛び越えて CLI 本体の PID と開始時刻（`procStart`）を記録します。
+1. **フック登録時（`SessionStart`、`UserPromptSubmit`、`PreInvocation`、`Stop`）**：`LC_ALL=C` を固定した単一 PID 指定の `ps -o ppid=,lstart=,comm= -p <pid>` で最大5段まで親をたどり、短命なシェル（`/bin/sh`、`zsh`、`bash`）を飛び越えて CLI 本体の PID と開始時刻（`procStart`）を記録します。
 2. **一覧取得時（`list`）**：`ps` を呼ばず `process.kill(pid, 0)` のみで判定し、消滅済み（`ESRCH`）のエントリは `peer.json`・`wakeup.json`・`listener.json` を即座に削除します。
-3. **配送時（`send` / `deliver-stdin`）**：`process.kill(pid, 0)` に加えて単一 PID 指定の `ps -o lstart= -p <pid>` で `peer.procStart` との一致を確認してから `inbox/` 保存とソケット通信を行うため、OS によって同じ PID が別プロセスへ再利用されていても誤配送しません。
+3. **配送時（`send` / `deliver-stdin`）**：`process.kill(pid, 0)` に加えて単一 PID 指定の `ps -o lstart= -p <pid>` で `peer.procStart` との一致を確認してから保存とソケット通信を行います。PID が生存中なのに `ps` が一時失敗した場合は設定を消さずに配送を拒否し、開始時刻が不一致だった場合は再利用された別プロセスと判定して古い設定を削除し誤配送を防ぎます。
 
-## 3. エンベロープ形式と二重注入防止
+## 3. エンベロープ形式・サイズ上限・競合しない配送手順
+
+シリアライズ後のメッセージ JSON（ローカル保存および SSH 標準入力転送）の上限は **512 KiB**（`524,288` バイト）であり、送信前に検査します。
 
 配送される本文は、`[agent-bus-id:<msgId>]` マーカーを含む `<agent-bus-message>` 形式で包まれます。
 
 ```xml
-<agent-bus-message from="claude-58a84adc@mac-dev" verified="true" cwd="/Users/alice/app" sent="2026-12-04T02:35:25.062Z"> [agent-bus-id:m-mx8dfpxh-c631ce30]
+<agent-bus-message from="claude-58a84adc@mac-dev" sender_check="local-pid" cwd="/Users/alice/app" sent="2026-12-04T02:35:25.062Z"> [agent-bus-id:m-mx8dfpxh-c631ce30]
 v2 のページネーションカーソルが不透明な base64 文字列かどうか確認してください。
 </agent-bus-message>
 ```
 
-- `verified="true"` は、送信実行時の呼び出しプロセスツリーがローカルの登録済みピア `<from.id>` の所有 PID と一致したことを示します。
-- Claude の Unix ソケットや `codex queue` による即時復帰で本文がプロンプトとして渡された場合、直後に走る `UserPromptSubmit` フックは標準入力内の `[agent-bus-id:<msgId>]` を検出して `inbox/<msgId>.json` を `archive/` へ移動するだけで終了し、`additionalContext` への二重出力を行いません。
+- `sender_check="local-pid"`：同一マシン上の送信であり、呼び出しプロセスツリーが登録済みローカルピア `<from.id>` の所有 PID と一致したことを示します。
+- `sender_check="ssh-host-key"`：受信側の `ssh-endpoint.sh --from-host <alias>` がリモート OS アカウントの通信鍵を認証して `<from.host>` を確定させたことを示します（同一リモート OS アカウント内のどのセッションが送ったかまでは証明しません）。
+- `sender_check="unverified"`：ローカル PID 照合も `--from-host` によるホスト鍵属性付与も行われていない状態です。
+- **通常プロンプトとの競合防止**：`deliverLocal` は `inbox/` にファイルを置く前に即時復帰（Claude の Unix ソケットまたは `codex queue`）を試みます。即時復帰が確認できた場合（`wake.ok === true`）は直接 `archive/` へ記録するため、人間の通常プロンプトが同時に走ってもフック側で二重注入されません。即時復帰が使えない・拒否された・未確認の場合（`wake.ok === false`）だけ `inbox/` へ保存し、次回フックが原子的な `rename(inbox -> archive)` で1回だけ回収します（未確認ソケットが実際には届いていた場合も `[agent-bus-id:<msgId>]` マーカーで重複出力を抑止します）。
 
 ## 4. CLI 別のフック出力と即時復帰方式
 
