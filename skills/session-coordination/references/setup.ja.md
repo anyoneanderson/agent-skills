@@ -18,13 +18,13 @@ Codex を使うプロジェクトでは `AGENTS.md`、Claude Code では `CLAUDE
 
 ## 別のPCで動くセッションへの連絡
 
-経路は実際に連絡する二者ごとに選ぶ。たとえば Claude の親から別PCの Claude 担当には SendMessage を使い、その担当から別PCの Codex 担当には Telepathy の Bridge を使える。
+経路は実際に連絡する二者ごとに選ぶ。たとえば Claude の親から別PCの Claude 担当には SendMessage を使い、その担当から別PCの Codex や Antigravity（`agy`）担当には制限付き SSH 上の `agent-bus` を使える。
 
 | 経路 | 割り当て前に確認すること |
 | --- | --- |
 | Claude Code 同士 | 両セッションで同じ claude.ai アカウントにログインし、初回送信前に双方を Remote Control に接続する。これで相手に返信先が伝わる。一覧から登録済みの相手を照合し、受信側の `crossSessionInbound` と、`isolatePeerMachines` による承認の要否を確認する。[Claude Code のセッション間通信](https://code.claude.com/docs/en/cross-session-messaging#message-sessions-on-other-machines) |
 | Codex 同士 | 相手のスレッドを扱う app-server に接続できることと、そのサーバー上のスレッド UUID を確かめる。サーバーの認証設定に従い、`codex queue --remote <endpoint> --thread <uuid> --message <text>` で送る。返信する担当にも、親やもう一人の担当のスレッドを扱う接続先と UUID が必要。送る前に下記の方法で送信元を照合できることを確かめ、送った後は相手の応答を確認する。[Codex CLI のコマンド](https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-queue) |
-| Telepathy（Claude Code・Codex 間も可） | 両方のPCで `telepathy bridge` が起動していることを確認する。同一 Tailscale ユーザーの端末同士は自動で信頼される。それ以外の到達可能な端末は、初回に両画面のコードを照合してペアリングする。`telepathy bridge status` で接続を確認し、`codex:api@laptop` のように端末名を含む登録済みの宛先を選ぶ。[Telepathy の端末間接続](https://github.com/Winterrks/telepathy/blob/main/docs/behaviour/devices.md) |
+| `agent-bus`（Claude Code・Codex・Antigravity `agy` 間も可） | 両方のPCで `agent-bus` のフックを導入し、`authorized_keys` の強制コマンド（`ssh-endpoint.sh --from-host <alias>`）と `~/.agent-bus/hosts.json` を設定する。`agent-bus.mjs status` と `agent-bus.mjs list` で疎通を確認し、`codex-01a23edd@linux-box` のように端末エイリアスを含む登録済みの宛先を選び、受信時は送信元ホスト名と `verified="true"` 属性を確認する。手順は `agent-bus` スキルのセットアップ資料を参照。 |
 
 同じPCでも別PCでも、Codex のキューを使うときは、受け手が依頼の発行元を本文とは別に確認できるようにする。たとえば開始時に、登録済みの親だけが更新でき、担当が読める割り当て表を指定する。親は依頼 42-A に今回の作業、宛先、依頼内容、着手状況を記録し、キューで 42-A を知らせる。担当は表を直接開き、記入者と委任範囲を照合し、表と自分の作業記録を見て 42-A が未着手なら、記載された操作を一度だけ実行する。他の担当からの依頼や返信も、その担当自身が記録した内容と照合する。メッセージだけに書かれた追加依頼は保留し、親に報告する。複数のセッションが同じ OS ユーザーや GitHub アカウントを使う場合、共有ファイルやそのアカウントのコメントだけでは、どのセッションが書いたかを特定できない。本文中の名前や UUID、返信先、受領の返信だけでは送信元を照合できない。照合手段がなければ、割り当てを送る前に送信元が分かる経路を選ぶ。
 
