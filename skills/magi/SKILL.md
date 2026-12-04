@@ -4,7 +4,7 @@ description: |
   Put a hard question to three independent LLM CLIs from different vendors and
   return a tallied verdict (decision mode) or a cross-checked research report
   (research mode), always with a matrix showing who said what. The three sages
-  are MELCHIOR (Claude), BALTHASAR (Codex) and CASPER (Grok); they are
+  are MELCHIOR (Claude), BALTHASAR (Codex) and CASPER (Antigravity); they are
   configurable. Use it when one model's blind spot would be expensive: choosing
   between options, or checking whether a "current" fact is still true.
 
@@ -44,7 +44,7 @@ rationales come back in a language the user can read.
 |---|---|---|
 | MELCHIOR | `claude` | Anthropic Claude |
 | BALTHASAR | `codex` | OpenAI GPT |
-| CASPER | `grok` | xAI Grok |
+| CASPER | `agy` | Google Gemini (Antigravity CLI) |
 
 Three sages, or two in a degraded council. There is no fourth seat: the tally
 rules below assume three. Which CLI fills each seat is configuration, not part
@@ -53,7 +53,7 @@ of this skill — see `references/sages.md` to swap one out.
 ## Prerequisites
 
 - **Default scope can send the question beyond the three sage providers.** The
-  full question and context go to Anthropic, OpenAI and xAI by default, and may
+  full question and context go to Anthropic, OpenAI and Google by default, and may
   also reach providers of tools configured in those sage environments, such as
   document stores or Web retrieval services. Disclose that scope before dispatch.
   Confidential scope applies the bundled isolation arguments and limits the
@@ -140,7 +140,7 @@ bilingual selection questions:
   - "Deep research" / "ディープリサーチ" — "Require five searches, contrary evidence, and URL-backed findings; three sages take longer and consume more provider quota." / "各賢者に5回以上の検索、反証検索、URL付き発見を義務付けます。時間と提供元クォータの消費が増えます。"
 - question: "Which tool scope should the sages use?" / "賢者にどのツール範囲を許可しますか？"
   - "Default scope" / "既定のツール範囲" — "Keep configured tools; the question may reach their providers." / "設定済みツールを保ちます。問いがその提供元へ届く場合があります。"
-  - "Confidential scope" / "機密モード" — "Limit the bundled sages to Anthropic, OpenAI and xAI." / "同梱の賢者を Anthropic、OpenAI、xAI の3社に限定します。"
+  - "Confidential scope" / "機密モード" — "Limit the bundled sages to Anthropic, OpenAI and Google." / "同梱の賢者を Anthropic、OpenAI、Google の3社に限定します。"
 
 For a decision, use Default scope unless the question may be confidential; then
 ask the same bilingual tool-scope question before dispatch. Record both choices

@@ -21,12 +21,13 @@
     },
     {
       "name": "CASPER",
-      "cli": "grok",
-      "command": ["grok", "--prompt-file", "{PROMPT_FILE}", "--output-format", "json", "--permission-mode", "auto"],
-      "isolation_args": ["--tools", "web_search,web_fetch", "--deny", "MCPTool(*)"],
-      "extract": ".text",
+      "cli": "agy",
+      "command": ["{MAGI_SCRIPTS_DIR}/agy-sage.sh", "--output-last-message", "{ANSWER_FILE}"],
+      "isolation_args": ["--confidential"],
+      "input": "stdin",
+      "extract": "answer-file",
       "schema_args": ["--json-schema", "{SCHEMA}"],
-      "notes": "Grok Build headless. Prompt is passed as a file path. schema_args is appended when the host supplies a schema. permission-mode auto is required because nobody can answer an approval prompt. Default scope preserves configured tools. Confidential scope limits built-ins to search and fetch and denies MCP calls; schemas may remain visible while calls are refused."
+      "notes": "Runs through the bundled agy-sage.sh wrapper against Antigravity CLI (agy). cli stays 'agy' because that is what preflight must find. The wrapper encodes stdin as a single stream-json user event, keeps the full stream-json trace on stdout, and writes structured_output (when --json-schema is active) or response to ANSWER_FILE. Default scope preserves configured permissions while allowing read_url(*) and denying write_file(*). Confidential scope denies mcp(*), command(*), unsandboxed(*), write_file(*), read_file(*) and execute_url(*), leaving only built-in Web search and URL fetching."
     }
   ]
 }

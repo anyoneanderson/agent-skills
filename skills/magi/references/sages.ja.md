@@ -111,10 +111,11 @@ runner は賢者ごとに別のプロセスグループを作る。有効なタ�
     },
     {
       "name": "CASPER",
-      "cli": "grok",
-      "command": ["grok", "--prompt-file", "{PROMPT_FILE}", "--output-format", "json", "--permission-mode", "auto"],
-      "isolation_args": ["--tools", "web_search,web_fetch", "--deny", "MCPTool(*)"],
-      "extract": ".text",
+      "cli": "agy",
+      "command": ["{MAGI_SCRIPTS_DIR}/agy-sage.sh", "--output-last-message", "{ANSWER_FILE}"],
+      "isolation_args": ["--confidential"],
+      "input": "stdin",
+      "extract": "answer-file",
       "schema_args": ["--json-schema", "{SCHEMA}"]
     }
   ]
@@ -128,9 +129,10 @@ runner は賢者ごとに別のプロセスグループを作る。有効なタ�
   書き込みは不要なので、サンドボックスは閉じたままにしておく。
 - BALTHASAR の末尾の `-` が、`codex exec` に標準入力からプロンプトを読ませる。
   `codex` を直接ではなく同梱の `codex-sage.sh` 経由で起動している理由は次節にある。
-- 既定で `schema_args` を持つのは CASPER だけである。Grok は回答を JSON スキーマ
-  で拘束できるため、回答不正による失敗をほぼ無くせる。他の2体はプロンプトの指示
-  と、ホスト側の解析に頼る。
+- CASPER は同梱の `agy-sage.sh` 経由で `agy` を起動し、既定で唯一 `schema_args` を
+  持つ。`agy` は `stream-json` モードでも `--json-schema` を受け付け、検証済みの
+  JSON オブジェクトを `result.structured_output` に返すため、回答不正による失敗を
+  ほぼ無くせる。他の2体はプロンプトの指示とホスト側の解析に頼る。
 
 ### Web 検索の権限
 
@@ -148,26 +150,24 @@ research モードの品質は、賢者が実際に Web を確認できるかで
   `--sandbox read-only` は妨げにならない。サンドボックスが制限するのはこのマシンの
   ファイルであり、モデル側のツールではない。検索が走ると
   `BALTHASAR.stderr` に `web search:` の行が出る。
-- **CASPER には `--permission-mode auto` が必要。** これが無いと、答える人のいない
-  ツール承認待ちで止まり、`stopReason: "Cancelled"` として途中終了する。使える
-  回答は残らない。
-
-CASPER は、要求した JSON オブジェクトの前に散文を1文置くことがある。ホストが
-JSON 部分を抽出するため（`SKILL.md` の Step 5）これは失敗ではないが、`grok` 用の
-アダプターを自分で書くときは起こるものとして扱うこと。
+- **CASPER には `read_url(*)` の許可が必要。** ヘッドレスの `agy` は承認プロンプトに
+  応答できないツール要求を自動で拒否する。`agy-sage.sh` は `permissions.allow` に
+  `read_url(*)` を（`permissions.deny` に `write_file(*)` を）加えるため、組み込みの
+  `search_web` と `read_url_content` が承認待ちにならず実行でき、ローカルファイルの
+  書き込みは禁止される。
 
 ### 既定と機密モードのツール範囲
 
 既定のツール範囲は、利用者が設定したツールを意図的に引き継ぐ。そのため問いは3社
 の賢者提供元に加え、設定済みの MCP や拡張ツールの提供元へ届くことがある。ホストは
 送信前にこれを告知する。`--confidential` は `isolation_args` を追加し、同梱の3体を
-Anthropic、OpenAI、xAI に限定する。以下は各欄に記録した日付で実測した制限である。
+Anthropic、OpenAI、Google に限定する。以下は各欄に記録した日付で実測した制限である。
 
 | 賢者 | MCP・プラグイン系ツールの遮断方法 | 残る部分 |
 |---|---|---|
 | MELCHIOR | `--safe-mode` でカスタマイズとプラグインを止め、`--no-chrome` でブラウザ連携を止め、`--strict-mcp-config` で空の MCP 一覧だけを読む。`--tools WebSearch,WebFetch` で組み込みツールも限定する | WebSearch と WebFetch。2026-07-30 に Claude Code 2.1.220 で、ローカルの設定済み MCP 一覧がこの遮断引数により0件になることを確認した |
 | BALTHASAR | 同梱の `codex-sage.sh` ラッパー（後述） | 残余なし。サーバー自体がツール登録から消える |
-| CASPER | `--tools web_search,web_fetch` で組み込みツールを絞り、`--deny 'MCPTool(*)'` で MCP 呼び出しを拒否する | MCP ツールのスキーマ一覧はモデルに見えたままで、呼び出しだけが `Denied by permission policy: deny rule on mcp` で拒否される |
+| CASPER | 同梱の `agy-sage.sh` ラッパーが `--sandbox` と `--settings` を渡し、`mcp(*)`、`command(*)`、`unsandboxed(*)`、`write_file(*)`、`read_file(*)`、`execute_url(*)` を拒否する（優先順は `Deny > Ask > Allow`） | 組み込みの `search_web` と `read_url(*)`。MCP サーバーのツール名はモデルに見えるが、プラグイン由来を含むすべての MCP 呼び出しは `Permission denied for mcp(...). Matches user-configured deny rule.` で拒否される（2026-12-04、`agy` 1.5.23 で実測） |
 
 #### `codex-sage.sh`
 
@@ -239,11 +239,42 @@ preflight が報告すべきなのは利用者が導入する必要のある CLI
 プラグイン停止方法を調べ、`--confidential` で外部ツールを呼べないことを実行確認し、
 結果をアダプターの `notes` に書き残すこと。
 
+#### `agy-sage.sh`
+
+`agy` でコマンドライン引数に問いを載せずに標準入力から受け取るには、
+`--input-format stream-json --output-format stream-json` が必要になる（`agy -p -` は
+文字どおり `-` をプロンプト本文として解釈する）。`agy-sage.sh` は `agy` の前後で
+次の3つを処理する。
+
+- **標準入力の `stream-json` 変換。** 標準入力のプロンプト全文を1行の
+  `{"event":"user","message":{"content":...}}` に変換し、`--disable-slash-commands`、
+  `--print-timeout 0s`（`magi-run.sh` 側の `timeout_seconds` より先に `agy` が打ち切る
+  のを防ぐ）、および `--sandbox` を付けて起動する。
+- **既定と機密モードの権限切り替え。** `--confidential` が無いときは
+  `~/.gemini/antigravity-cli/settings.json` があれば読み取り（JSON が壊れていれば
+  exit 2 で停止）、利用者の `permissions` 設定を保ったまま `agentMode` を `""` にし、
+  `allow` に `read_url(*)` を、`deny` に `write_file(*)` を加える。`--confidential`
+  があるときは利用者の許可設定を引き継がず、`read_url(*)` だけを許可して `mcp(*)`、
+  `command(*)`、`unsandboxed(*)`、`write_file(*)`、`read_file(*)`、`execute_url(*)`
+  を拒否するセッション限定の `--settings` を渡す。`agy` の権限判定は常に
+  `Deny > Ask > Allow` の順なので、グローバル設定に許可規則があっても拒否が優先される。
+- **スキーマ検証済み JSON の抽出と異常終了判定。** 標準出力（`<賢者名>.stdout`）には
+  `init`、`step_update`、`result` の全イベントを監査用に出力する。`--json-schema`
+  指定時、`result.response` にはスキーマ整形前の下書きターンが連結されることがある一方、
+  `result.structured_output` には検証済みの JSON オブジェクトが入るため、ラッパーは
+  `structured_output` があれば `tojson` で、無ければ `result.response` を
+  `{ANSWER_FILE}` へ書き出す。`result.status` が `SUCCESS` 以外、または回答本文が空で
+  あれば `result.error` を標準エラーへ出して非0終了し、`magi-run.sh` に
+  `status: "error"` として記録させる。
+
+`codex-sage.sh` と同様、`command[0]` をラッパーにしつつ `"cli": "agy"` のままにして、
+preflight が `PATH` 上の `agy` 本体を検査するようにしている。
+
 ## 既定の賢者の導入と認証
 
-2026-07-27 に macOS 上の `claude` 2.1.220 / `codex-cli` 0.145.0 / `grok` 0.2.112
-で確認した。導入コマンドはフラグより頻繁に変わるので、失敗したら提供元の最新の
-手順を確認すること。
+macOS および WSL2（Ubuntu）上の `claude` 2.1.220、`codex-cli` 0.145.0、`agy`
+1.5.23 で確認した。導入コマンドはフラグより頻繁に変わるので、失敗したら提供元の
+最新の手順を確認すること。
 
 ### MELCHIOR — Claude Code (`claude`)
 
@@ -267,76 +298,55 @@ codex login status                         # 状態を確認
 **0.145.0 は機密モードの最低条件である。** 同梱の `codex-sage.sh` は遮断時に
 `mcp list --json` と `--disable` を必要とし、それが無い環境では実行を続けない。
 
-### CASPER — Grok Build (`grok`)
+### CASPER — Antigravity CLI (`agy`)
+
+```bash
+agy                                        # 対話画面で1回サインインする（ヘッドレス実行はその認証情報を使う）
+agy --version                              # PATH 上で動くことを確認（1.5.23 以降で検証済み）
+```
+
+Google アカウントの代わりに API キーを使う場合は、環境変数 `GEMINI_API_KEY` を設定し、
+`~/.gemini/antigravity-cli/settings.json` に `"modelProvider": "gemini"` を書く。
+未認証のまま非対話環境で起動すると `agy` は待機せず認証エラーで終了し、
+`magi-run.sh` は「回答なし（エラー）」として記録する。
+
+## 賢者の差し替え: CASPER を Grok Build (`grok`) にする
+
+第3の席に `agy` ではなく xAI の `grok` を座らせたい場合は、`./.magi/sages.json` または
+`~/.magi/sages.json` に3体分の設定を書き、`CASPER` を次の検証済みアダプター
+（`grok` 0.2.112 で確認）へ置き換える。
+
+```json
+{
+  "name": "CASPER",
+  "cli": "grok",
+  "command": ["grok", "--prompt-file", "{PROMPT_FILE}", "--output-format", "json", "--permission-mode", "auto"],
+  "isolation_args": ["--tools", "web_search,web_fetch", "--deny", "MCPTool(*)"],
+  "extract": ".text",
+  "schema_args": ["--json-schema", "{SCHEMA}"],
+  "notes": "Grok Build headless. Prompt is passed as a file path. schema_args is appended when the host supplies a schema. permission-mode auto is required because nobody can answer an approval prompt. Default scope preserves configured tools. Confidential scope limits built-ins to search and fetch and denies MCP calls; schemas may remain visible while calls are refused."
+}
+```
+
+実行前に `grok` で認証しておく。
 
 ```bash
 grok login --device-auth                   # デバイスコード方式（別名: --device-code）
 grok login --oauth                         # auth.x.ai でのブラウザ方式
 ```
 
-`grok` は一部のデスクトップ環境に同梱されているため、個別に導入する前に
-`command -v grok` を確認するとよい。xAI の無料プランではクォータが週単位のプール
-になっており、使い切るとエラー応答として返る。ホストはそれを
-「回答なし（エラー）」として記録し、2体で続行する。クォータのための特別扱いはし
-ない。
+`grok` を使う際の注意点:
 
-## 賢者の差し替え: CASPER → Antigravity CLI (`agy`)
-
-2026-07-27 に導入済みの `agy` で実機確認した。この CLI は既定の3体とは異なる形の
-アダプターが必要になる。採用する前に理由まで読むことを勧める。
-
-```json
-{
-  "name": "CASPER",
-  "cli": "agy",
-  "command": [
-    "agy",
-    "--add-dir", "{PROMPT_FILE}",
-    "--print-timeout", "10m",
-    "-p", "Read the file {PROMPT_FILE} and follow the instructions inside it exactly. Reply with only the JSON object it asks for: no prose, no code fence. Do not ask any questions."
-  ],
-  "extract": "raw",
-  "notes": "Antigravity CLI. No stdin mode and no prompt-file flag, so the prompt path is passed in argv and agy reads the file itself; --add-dir grants read access to that one file. Plain-text output, no schema flag."
-}
-```
-
-この形にしている理由:
-
-- **`agy` は標準入力からプロンプトを読めない。** `-p`（別名 `--print`）は値を
-  必須とする。`agy -p` だけでは "flag needs an argument" で失敗し、`agy -p -` は
-  ハイフンをプロンプト本文として扱い「How can I help you today?」と答えた。
-  よって `"input": "stdin"` は使えない。
-- **`agy` に `--prompt-file` に相当するフラグは無い。** 問いを `-p` の値として
-  渡すとプロンプト全文が argv に載り、`ps` から読めてしまう。設定の検査はこの形
-  を拒否する。そこで argv にはパスと固定の指示文だけを載せ、ファイルの中身は
-  `agy` 自身が読み取りツールで開く。問いの本文はプロセス一覧に現れない。
-- **`--add-dir` は必須で、許可されるのは1ファイルだけである。** これが無いと
-  ヘッドレスモードは `read_file` の権限要求を自動で拒否する。`{PROMPT_FILE}` を
-  指定すると、そのファイルだけに読み取りが許可される（同じディレクトリにある別
-  ファイルを読ませる試行は拒否された）。したがってこの賢者は、同じラウンド
-  ディレクトリに置かれた他の賢者の回答を見られない。round1 の独立性は保たれる。
-- **`extract: "raw"`。** JSON 封筒は無く、回答は stdout にプレーンテキストで届く。
-  実機確認では、指示どおり JSON オブジェクトだけを返した。
-- **`schema_args` は書かない。** `agy` に JSON スキーマのフラグは無いため、回答
-  形式はプロンプトの指示だけに依存する。形式が壊れた回答は他の壊れた回答と同じ扱
-  いで、ホストがその賢者を「回答なし（回答不正）」として記録し、縮退して続行する。
-  同一ラウンド内での再送はしない（REQ-010）。
-- **`--print-timeout` の既定は5分**で、`timeout_seconds` の600秒より短い。
-  少なくとも `timeout_seconds` 以上に設定しないと、合議側の上限より先に `agy` が
-  諦める。値は Go の duration 文字列（`10m`）で指定する。
-- **この CLI の Web 検索可否とツール遮断は未検証。** `agy` がヘッドレスで Web 検索
-  できるか、そのためにどの権限フラグが必要か、MCP や拡張のツールをどう遮断するかは
-  いずれも確認していない。`agy` を座らせる前に両方を確認すること。検索できない賢者
-  も自信のある回答を返すが中身は学習データに依存しており、利用者の MCP ツールに
-  届く賢者は前述の提供元の境界を破る。`--add-dir` によるファイル読み取りの制限は、
-  ネットワーク系ツールについての根拠にはならない。
-
-運用上の注意が1つある。**`agy` は回答を出せなかったときも exit 0 で終了する。**
-読み取り権限を拒否した場合、通知文（"no output produced — a tool required the
-read_file permission…"）を出して exit 0 するため、スクリプトはその通知文を回答と
-して `status: "ok"` で記録する。ホストは回答が JSON として解析できないことで気付
-く。`SKILL.md` の Step 5 の解析チェックを省略できないのはこのためである。
-`CASPER.stdout` にこの通知文があれば、`--add-dir` が無いか、別の場所を指している。
+- **`--permission-mode auto` が必須。** 無ければ承認プロンプトに誰も答えられず、
+  `stopReason: "Cancelled"` で途中終了して回答が残らない。
+- **機密モード（`isolation_args`）** は組み込みツールを `web_search,web_fetch` に絞り、
+  `--deny 'MCPTool(*)'` で MCP 呼び出しを拒否する（ツールスキーマは見えるが、呼び出しは
+  `Denied by permission policy: deny rule on mcp` で拒否される）。この上書きを使うときは、
+  送信前の提供元告知で Google の代わりに xAI を案内する。
+- **JSON 前の散文とクォータ上限。** 要求した JSON の前に散文を1文置くことがあるが、
+  ホストが JSON 部分を抽出する（`SKILL.md` の Step 5）。また、xAI 無料プランの週次
+  クォータを使い切るとエラー応答が返り、ホストは「回答なし（エラー）」として2体で
+  続行する。
 
 ## 設定変更の確認方法
 

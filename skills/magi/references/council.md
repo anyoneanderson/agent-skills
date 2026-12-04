@@ -379,7 +379,7 @@ Research, deliberation:
 |---|---|---|---|---|
 | MELCHIOR (claude) | {{POSITION}} | {{GIST}} | high | kept |
 | BALTHASAR (codex) | {{POSITION}} | {{GIST}} | medium | switched → {{POSITION}} |
-| CASPER (grok) | {{POSITION}} | {{GIST}} | high | — |
+| CASPER (agy) | {{POSITION}} | {{GIST}} | high | — |
 
 **Minority opinion**: {{SAGE}} argued for {{POSITION}}. {{RATIONALE}} (Outvoted,
 recorded here because the reason it lost may still apply to your situation.)
@@ -393,7 +393,7 @@ recorded here because the reason it lost may still apply to your situation.)
   Removing the column leaves the reader unable to tell "no debate took place"
   from "the debate is missing from this report".
 - A sage that could not answer keeps its row:
-  `| CASPER (grok) | no answer (timeout) | — | — | — |`. The reason in the
+  `| CASPER (agy) | no answer (timeout) | — | — | — |`. The reason in the
   parentheses is one of `timeout`, `error`, `invalid answer`.
 - Write the minority opinion even when it is a single sentence. Omitting it turns
   a council into a single model with extra steps.
@@ -410,7 +410,7 @@ is yours; below is what the council established.
 |---|---|---|---|---|
 | MELCHIOR (claude) | {{POSITION}} | {{GIST}} | high | {{MOVEMENT}} |
 | BALTHASAR (codex) | {{POSITION}} | {{GIST}} | medium | {{MOVEMENT}} |
-| CASPER (grok) | {{POSITION}} | {{GIST}} | low | {{MOVEMENT}} |
+| CASPER (agy) | {{POSITION}} | {{GIST}} | low | {{MOVEMENT}} |
 
 ### What they actually disagree about
 
@@ -479,7 +479,7 @@ fear.
 |---|---|---|---|
 | MELCHIOR (claude) | 5 | {{WHAT IT EMPHASISED}} | — |
 | BALTHASAR (codex) | 4 | {{WHAT IT EMPHASISED}} | 1 finding rejected |
-| CASPER (grok) | 0 | — | no answer (timeout) |
+| CASPER (agy) | 0 | — | no answer (timeout) |
 
 **Audit log**: {{OUT_DIR}} holds every prompt sent and every raw answer received.
 ```
