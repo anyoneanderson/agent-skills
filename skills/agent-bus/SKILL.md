@@ -114,7 +114,8 @@ When the user asks to set up, check, or remove `agent-bus`:
 | `Target peer is not active` on `send` | The recipient session exited or its PID was recycled. Re-run `list` to check if the session restarted under a new ID, and report to the user if gone. |
 | `unknown remote host` on `send` | `~/.agent-bus/hosts.json` has no entry for `@<host>`. Follow `references/setup.md` (`setup.ja.md`) to register the SSH alias. |
 | Remote host `unreachable` in `list` or `status` | Local sessions still work. Report the SSH error for that host without resending blindly; verify Tailscale/SSH connectivity and `authorized_keys`. |
-| `wake.mode` is `claude-socket-error`, `claude-socket-refused`, `claude-socket-unconfirmed`, or `codex-queue-error` | The message is saved in the recipient's `inbox/` and will be picked up at its next turn boundary. Report that immediate wake was not confirmed so the user knows a manual prompt or turn end will deliver it. |
+| `wake.mode` is `claude-socket-error`, `claude-socket-refused`, or `codex-queue-error` | Direct wakeup did not transmit the payload, so the message was queued in `inbox/` and will be injected at the recipient's next turn boundary. |
+| `wake.mode` is `claude-socket-unconfirmed` | The payload was written to the live Unix socket without an acknowledgment line and recorded in `archive/` (not duplicated into `inbox/`). Treat delivery as unconfirmed and ask whether the recipient received it before resending. |
 
 ## Usage Examples
 

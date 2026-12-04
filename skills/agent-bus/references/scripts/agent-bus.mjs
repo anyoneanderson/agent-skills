@@ -401,6 +401,7 @@ function postClaudeSocket(sockPath, token, content, timeoutMs = 4000) {
   return new Promise((resolve) => {
     let settled = false;
     let connected = false;
+    let payloadWritten = false;
     let replyBuf = "";
     const socket = net.createConnection(sockPath);
     const finish = (result) => {
@@ -414,18 +415,24 @@ function postClaudeSocket(sockPath, token, content, timeoutMs = 4000) {
     const overallTimer = setTimeout(() => {
       finish(
         connected
-          ? { ok: false, mode: "claude-socket-unconfirmed", detail: "timed out awaiting ack" }
-          : { ok: false, mode: "claude-socket-timeout", error: "connection timed out" },
+          ? { ok: false, sentToSocket: payloadWritten, mode: "claude-socket-unconfirmed", detail: "timed out awaiting ack" }
+          : { ok: false, sentToSocket: false, mode: "claude-socket-timeout", error: "connection timed out" },
       );
     }, timeoutMs);
     let graceTimer;
     socket.on("connect", () => {
       connected = true;
-      socket.write(payload);
-      graceTimer = setTimeout(
-        () => finish({ ok: false, mode: "claude-socket-unconfirmed", detail: "no ack before grace timeout" }),
-        400,
-      );
+      socket.write(payload, (err) => {
+        if (err) {
+          finish({ ok: false, sentToSocket: false, mode: "claude-socket-error", error: err.message });
+          return;
+        }
+        payloadWritten = true;
+        graceTimer = setTimeout(
+          () => finish({ ok: false, sentToSocket: true, mode: "claude-socket-unconfirmed", detail: "no ack before grace timeout" }),
+          400,
+        );
+      });
     });
     socket.on("data", (chunk) => {
       replyBuf += chunk.toString("utf8");
@@ -434,24 +441,24 @@ function postClaudeSocket(sockPath, token, content, timeoutMs = 4000) {
       for (const line of parts) {
         const classified = classifyClaudeSocketLine(line);
         if (classified) {
-          finish(classified);
+          finish({ ...classified, sentToSocket: classified.ok });
           return;
         }
       }
     });
-    socket.on("error", (err) => finish({ ok: false, mode: "claude-socket-error", error: err.message }));
+    socket.on("error", (err) => finish({ ok: false, sentToSocket: payloadWritten, mode: "claude-socket-error", error: err.message }));
     socket.on("close", () => {
       if (replyBuf.trim()) {
         const classified = classifyClaudeSocketLine(replyBuf);
         if (classified) {
-          finish(classified);
+          finish({ ...classified, sentToSocket: classified.ok });
           return;
         }
       }
       finish(
         connected
-          ? { ok: false, mode: "claude-socket-unconfirmed", detail: "socket closed without ack" }
-          : { ok: false, mode: "claude-socket-error", error: "socket closed before connect" },
+          ? { ok: false, sentToSocket: payloadWritten, mode: "claude-socket-unconfirmed", detail: "socket closed without ack" }
+          : { ok: false, sentToSocket: false, mode: "claude-socket-error", error: "socket closed before connect" },
       );
     });
   });
@@ -602,8 +609,10 @@ async function deliverLocal(targetPeerId, msg) {
   if (peer.agent === "claude") {
     const wakeup = readJson(path.join(dir, "wakeup.json"));
     if (wakeup?.socketPath && fs.existsSync(wakeup.socketPath)) {
-      const wake = await postClaudeSocket(wakeup.socketPath, wakeup.socketToken, formatted);
-      if (wake.ok) {
+      const { sentToSocket, ...wake } = await postClaudeSocket(wakeup.socketPath, wakeup.socketToken, formatted);
+      if (wake.ok || sentToSocket) {
+        // Payload was written into the live socket without refusal: archive directly rather than risking
+        // a second delivery from `inbox/` if the socket delivers asynchronously without an ack line.
         writeJsonAtomic(path.join(archive, `${msg.id}.json`), msg);
         pruneArchive(dir);
         return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake };
@@ -707,7 +716,27 @@ function stageUnreadMessages(id, alreadyDeliveredIds = new Set()) {
       continue;
     }
 
-    const msg = readJson(stagePath);
+    let rawStage;
+    try {
+      rawStage = fs.readFileSync(stagePath, "utf8");
+    } catch (err) {
+      // Preserve unread message on transient I/O failure rather than deleting the only copy.
+      try {
+        fs.renameSync(stagePath, src);
+      } catch {
+        // Leave in claiming/ for orphan recovery if inbox rename also fails.
+      }
+      process.stderr.write(`agent-bus warn: could not read staged "${file}" for "${id}": ${err.message}\n`);
+      continue;
+    }
+
+    let msg;
+    try {
+      msg = JSON.parse(rawStage);
+    } catch {
+      fs.rmSync(stagePath, { force: true });
+      continue;
+    }
     if (!msg?.id) {
       fs.rmSync(stagePath, { force: true });
       continue;
@@ -716,20 +745,24 @@ function stageUnreadMessages(id, alreadyDeliveredIds = new Set()) {
       try {
         fs.renameSync(stagePath, path.join(archive, file));
       } catch {
-        fs.rmSync(stagePath, { force: true });
+        // Keep seen marker so orphan recovery will archive rather than replay.
       }
       continue;
     }
-    staged.push({ stagePath, archivePath: path.join(archive, file) });
+    staged.push({ msgId: msg.id, stagePath, archivePath: path.join(archive, file) });
     messages.push(msg);
   }
 
   const finalize = () => {
+    if (staged.length > 0) {
+      // Record seen markers BEFORE archiving so a transient archive rename error cannot replay an emitted message.
+      recordSeenMessageIds(dir, new Set(staged.map((s) => s.msgId)));
+    }
     for (const item of staged) {
       try {
         fs.renameSync(item.stagePath, item.archivePath);
       } catch {
-        // Ignore if already finalized.
+        // Staged file will be archived (not replayed) on next run via its seen marker.
       }
     }
     if (staged.length > 0) {
@@ -817,6 +850,26 @@ function parseFlags(argv) {
   return { flags, positional };
 }
 
+function writeStdoutConfirmed(line) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const onError = (err) => {
+      if (settled) return;
+      settled = true;
+      process.stdout.removeListener("error", onError);
+      reject(err);
+    };
+    process.stdout.once("error", onError);
+    process.stdout.write(line, (err) => {
+      if (settled) return;
+      settled = true;
+      process.stdout.removeListener("error", onError);
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+}
+
 function extractSessionInfo(input) {
   const pick = (keys) => keys.map((k) => input?.[k]).find((v) => typeof v === "string" && v.length > 0);
   const firstArr = (v) => (Array.isArray(v) && typeof v[0] === "string" ? v[0] : undefined);
@@ -882,20 +935,20 @@ async function handleHook(flags, positional) {
 
   const formatted = messages.map((m) => formatEnvelope(m)).join("\n\n");
   try {
+    let outLine = "";
     if (action === "inbox") {
-      if (agent === "antigravity") {
-        process.stdout.write(`${JSON.stringify({ injectSteps: [{ userMessage: formatted }] })}\n`);
-      } else {
-        process.stdout.write(
-          `${JSON.stringify({ hookSpecificOutput: { hookEventName: eventName, additionalContext: formatted } })}\n`,
-        );
-      }
+      outLine =
+        agent === "antigravity"
+          ? `${JSON.stringify({ injectSteps: [{ userMessage: formatted }] })}\n`
+          : `${JSON.stringify({ hookSpecificOutput: { hookEventName: eventName, additionalContext: formatted } })}\n`;
     } else if (action === "turn-end") {
-      if (agent === "antigravity") {
-        process.stdout.write(`${JSON.stringify({ decision: "continue", reason: formatted })}\n`);
-      } else {
-        process.stdout.write(`${JSON.stringify({ decision: "block", reason: formatted })}\n`);
-      }
+      outLine =
+        agent === "antigravity"
+          ? `${JSON.stringify({ decision: "continue", reason: formatted })}\n`
+          : `${JSON.stringify({ decision: "block", reason: formatted })}\n`;
+    }
+    if (outLine) {
+      await writeStdoutConfirmed(outLine);
     }
     finalize();
   } catch (err) {
@@ -1108,8 +1161,20 @@ function isManagedHookCommand(cmd) {
 }
 
 function resolveSymlinkChain(filePath, maxHops = 20) {
-  let current = filePath;
+  let current = path.resolve(filePath);
   for (let hop = 0; hop < maxHops; hop += 1) {
+    // Resolve symlinks on the parent directory through the OS first so relative symlinks
+    // inside a symlinked config directory (e.g. ~/.codex -> /mnt/config/codex) resolve identically to POSIX.
+    let parentDir = path.dirname(current);
+    try {
+      parentDir = fs.realpathSync(parentDir);
+      current = path.join(parentDir, path.basename(current));
+    } catch (err) {
+      if (err?.code !== "ENOENT") {
+        throw new Error(`resolveSymlinkChain: cannot resolve parent "${parentDir}": ${err.message}`);
+      }
+    }
+
     let lstat;
     try {
       lstat = fs.lstatSync(current);
@@ -1123,7 +1188,7 @@ function resolveSymlinkChain(filePath, maxHops = 20) {
       return { targetPath: current, exists: true, stat: lstat };
     }
     const linkTarget = fs.readlinkSync(current);
-    current = path.resolve(path.dirname(current), linkTarget);
+    current = path.resolve(parentDir, linkTarget);
   }
   throw new Error(`resolveSymlinkChain: too many symlink levels resolving "${filePath}"`);
 }

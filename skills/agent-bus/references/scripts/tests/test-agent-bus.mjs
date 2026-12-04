@@ -826,3 +826,56 @@ test("preserves multi-hop dangling symlink chains on install and accepts exact 5
   }
 });
 
+test("resolves relative links under symlinked config dirs via physical parent and avoids duplicate inbox queueing on unconfirmed socket write", async () => {
+  const sb = makeSandbox();
+  const sleeper = spawnSleeper();
+  const silentSock = path.join(sb.root, "delayed.sock");
+  const server = net.createServer((conn) => {
+    conn.on("data", () => {
+      // Accept payload into socket buffer without sending an ack line (simulates delayed unconfirmed wake)
+    });
+  });
+  await new Promise((r) => server.listen(silentSock, r));
+
+  try {
+    const mntConfigCodex = path.join(sb.root, "mnt", "config", "codex");
+    const mntConfigShared = path.join(sb.root, "mnt", "config", "shared");
+    const fakeHome = path.join(sb.root, "home-alice");
+    fs.mkdirSync(mntConfigCodex, { recursive: true });
+    fs.mkdirSync(mntConfigShared, { recursive: true });
+    fs.mkdirSync(fakeHome, { recursive: true });
+
+    const codexDirLink = path.join(fakeHome, ".codex");
+    fs.symlinkSync(mntConfigCodex, codexDirLink);
+    fs.symlinkSync("../shared/hooks.json", path.join(mntConfigCodex, "hooks.json"));
+
+    await runBus(["install", "--clients", "codex"], {
+      env: { ...sb.env, CODEX_HOME: codexDirLink },
+    });
+    assert.equal(fs.existsSync(path.join(mntConfigShared, "hooks.json")), true, "must write to physical ../shared/hooks.json");
+    assert.equal(fs.existsSync(path.join(fakeHome, "shared", "hooks.json")), false, "must not write to lexical parent");
+
+    await runBus(["hook", "--agent", "claude", "--pid", String(sleeper.pid), "session-start"], {
+      env: { ...sb.env, CLAUDE_CODE_MESSAGING_SOCKET: silentSock },
+      input: JSON.stringify({ session_id: "claude-delayed", cwd: "/tmp" }),
+    });
+    const res = JSON.parse(
+      (await runBus(["send", "--to", "claude-claude-delayed", "--message", "No double delivery"], { env: sb.env })).stdout,
+    );
+    assert.equal(res.wake.ok, false);
+    assert.equal(res.wake.mode, "claude-socket-unconfirmed");
+
+    const ordinaryBeforeDirect = await runBus(
+      ["hook", "--agent", "claude", "--pid", String(sleeper.pid), "inbox", "UserPromptSubmit"],
+      {
+        env: sb.env,
+        input: JSON.stringify({ session_id: "claude-delayed", cwd: "/tmp", prompt: "Ordinary prompt before delayed socket prompt" }),
+      },
+    );
+    assert.equal(ordinaryBeforeDirect.stdout, "", "ordinary prompt must not emit a second copy of an already-transmitted socket payload");
+  } finally {
+    server.close();
+    sleeper.kill("SIGKILL");
+    sb.cleanup();
+  }
+});

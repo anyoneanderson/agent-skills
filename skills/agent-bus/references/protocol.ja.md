@@ -43,7 +43,7 @@ v2 のページネーションカーソルが不透明な base64 文字列かど
 - `sender_check="local-pid"`：同一マシン上の送信であり、呼び出しプロセスツリーが登録済みローカルピア `<from.id>` の所有 PID と一致したことを示します。
 - `sender_check="ssh-host-key"`：受信側の `ssh-endpoint.sh --from-host <alias>` がリモート OS アカウントの通信鍵を認証して `<from.host>` を確定させたことを示します（同一リモート OS アカウント内のどのセッションが送ったかまでは証明しません）。
 - `sender_check="unverified"`：ローカル PID 照合も `--from-host` によるホスト鍵属性付与も行われていない状態です。
-- **通常プロンプトとの競合防止**：`deliverLocal` は `inbox/` にファイルを置く前に即時復帰（Claude の Unix ソケットまたは `codex queue`）を試みます。即時復帰が確認できた場合（`wake.ok === true`）は直接 `archive/` へ記録するため、人間の通常プロンプトが同時に走ってもフック側で二重注入されません。即時復帰が使えない・拒否された・未確認の場合（`wake.ok === false`）だけ `inbox/` へ保存し、次回フックが原子的な `rename(inbox -> archive)` で1回だけ回収します（未確認ソケットが実際には届いていた場合も `[agent-bus-id:<msgId>]` マーカーで重複出力を抑止します）。
+- **通常プロンプトとの競合防止**：`deliverLocal` は `inbox/` にファイルを置く前に即時復帰（Claude の Unix ソケットまたは `codex queue`）を試みます。ソケットへの書き込みが成立した場合（`wake.ok === true`、および拒否応答なしでソケットへ送信済みとなった `claude-socket-unconfirmed`）や `codex queue` が成功した場合は直接 `archive/` へ記録し、`inbox/` へ二重配置しないことで遅延到着時の二重注入を防ぎます（`claude-socket-unconfirmed` は `wake.ok: false` を返すため、送信側は未確認として扱えます）。ソケット未接続・書き込み前エラー・明示拒否（`refused` / `held`）または `codex queue` 失敗時のみ `inbox/` へ保存し、次回フックが `claiming/` への退避・標準出力フラッシュ確認・`seen/` 記録を経て `archive/` へ移します。
 
 ## 4. CLI 別のフック出力と即時復帰方式
 
