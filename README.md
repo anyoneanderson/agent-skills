@@ -26,6 +26,7 @@ Reusable AI agent skills for specification-driven and autonomous (harness) devel
 | [cmux-delegate](skills/cmux-delegate/) | Delegate a task to another AI agent in a separate cmux pane or workspace |
 | [cmux-second-opinion](skills/cmux-second-opinion/) | Get an independent code or spec review from a different AI agent via cmux |
 | [session-coordination](skills/session-coordination/) | Claude Code and Codex can split development work and consult each other directly. Choose either one to coordinate assignments and serve as your main point of contact. |
+| [agent-bus](skills/agent-bus/) | Daemon-free cross-session and cross-host messaging for Claude Code, Codex CLI, and Antigravity `agy` over local hooks and restricted forced-command SSH |
 | [agent-delegate](skills/agent-delegate/) | Delegate a task to, or get an adversarial review from, another AI agent CLI (Claude Code, Codex, or Antigravity `agy`) headlessly (no cmux); returns a parseable report.json |
 | [magi](skills/magi/) | Put a question to three independent LLM CLIs from different vendors and return a tallied verdict or a cross-checked research report, with a matrix of who said what |
 | [skill-suggest](skills/skill-suggest/) | Auto-detect project tech stack and suggest optimal skills from skills.sh registry |
@@ -58,6 +59,8 @@ npx skills add anyoneanderson/agent-skills --skill spec-orchestrate -g -y
 npx skills add anyoneanderson/agent-skills --skill cmux-fork -g -y
 npx skills add anyoneanderson/agent-skills --skill cmux-delegate -g -y
 npx skills add anyoneanderson/agent-skills --skill cmux-second-opinion -g -y
+npx skills add anyoneanderson/agent-skills --skill session-coordination -g -y
+npx skills add anyoneanderson/agent-skills --skill agent-bus -g -y
 npx skills add anyoneanderson/agent-skills --skill agent-delegate -g -y
 npx skills add anyoneanderson/agent-skills --skill magi -g -y
 npx skills add anyoneanderson/agent-skills --skill skill-suggest -g -y

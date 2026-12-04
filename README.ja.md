@@ -26,6 +26,7 @@
 | [cmux-delegate](skills/cmux-delegate/) | 別のcmuxペインまたはワークスペースでAIエージェントにタスクを委任 |
 | [cmux-second-opinion](skills/cmux-second-opinion/) | cmux経由で別AIエージェントにコードや仕様書の独立レビューを依頼 |
 | [session-coordination](skills/session-coordination/) | Claude Code と Codex が直接相談しながら開発を分担できる。どちらかを指揮役にして作業の割り振りを任せ、ユーザーは主にその指揮役とやり取りする。 |
+| [agent-bus](skills/agent-bus/) | 常駐デーモン・MCPサーバーなしで Claude Code・Codex CLI・Antigravity `agy` の対話セッション間（同一PC・制限付きSSH経由の別PC）を送受信・待機復帰させる通信スキル |
 | [agent-delegate](skills/agent-delegate/) | 別のAIエージェントCLI（Claude Code・Codex・Antigravity `agy`）にタスク委譲や敵対的レビューをヘッドレスで依頼（cmux不要）。解析可能なreport.jsonを返す |
 | [magi](skills/magi/) | 系統の異なる3つのLLM CLIへ同じ問いを独立に送り、採決結果または裏取り済みの調査レポートを、どの賢者が何を答えたかのマトリクスつきで返す |
 | [skill-suggest](skills/skill-suggest/) | プロジェクトの技術スタックを自動解析し、skills.shレジストリから最適なスキルを提案・インストール |
@@ -58,6 +59,8 @@ npx skills add anyoneanderson/agent-skills --skill spec-orchestrate -g -y
 npx skills add anyoneanderson/agent-skills --skill cmux-fork -g -y
 npx skills add anyoneanderson/agent-skills --skill cmux-delegate -g -y
 npx skills add anyoneanderson/agent-skills --skill cmux-second-opinion -g -y
+npx skills add anyoneanderson/agent-skills --skill session-coordination -g -y
+npx skills add anyoneanderson/agent-skills --skill agent-bus -g -y
 npx skills add anyoneanderson/agent-skills --skill agent-delegate -g -y
 npx skills add anyoneanderson/agent-skills --skill magi -g -y
 npx skills add anyoneanderson/agent-skills --skill skill-suggest -g -y
