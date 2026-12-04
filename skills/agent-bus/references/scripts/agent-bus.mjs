@@ -25,7 +25,9 @@ const MARKER_RE = /\[agent-bus-id:(m-[0-9a-z]+-[0-9a-f]+)\]/g;
 const SUPPORTED_AGENTS = new Set(["claude", "codex", "antigravity"]);
 const SHELL_OR_WRAPPER_RE = /(?:^|\/)(?:sh|zsh|bash|dash|node|agy-hook-runner(?:\.mjs)?)$/;
 const MAX_WIRE_BYTES = 512 * 1024;
+const MAX_RECORD_BYTES = MAX_WIRE_BYTES + 4096;
 const ARCHIVE_LIMIT = 100;
+const SEEN_LIMIT = 200;
 
 function busHome() {
   return process.env.AGENT_BUS_HOME?.trim() || path.join(os.homedir(), ".agent-bus");
@@ -244,7 +246,9 @@ function registerPeer({ agent, sessionId, pid, procStart, cwd, transcriptPath, s
   const dir = peerDir(id);
   ensureDir(dir);
   ensureDir(path.join(dir, "inbox"));
+  ensureDir(path.join(dir, "claiming"));
   ensureDir(path.join(dir, "archive"));
+  ensureDir(path.join(dir, "seen"));
 
   const existing = readJson(path.join(dir, "peer.json"));
   const existingWake = readJson(path.join(dir, "wakeup.json"));
@@ -511,27 +515,60 @@ function verifyPeerProcessIdentity(dir, peer) {
   return { ok: true };
 }
 
-function pruneArchive(dir) {
-  const archive = path.join(dir, "archive");
+function pruneDirectoryByLimit(folder, filterFn, limit) {
   try {
-    const files = fs.readdirSync(archive).filter((f) => MSG_FILE_RE.test(f)).sort();
-    if (files.length <= ARCHIVE_LIMIT) return;
-    const excess = files.slice(0, files.length - ARCHIVE_LIMIT);
+    const files = fs.readdirSync(folder).filter(filterFn).sort();
+    if (files.length <= limit) return;
+    const excess = files.slice(0, files.length - limit);
     for (const f of excess) {
-      fs.rmSync(path.join(archive, f), { force: true });
+      fs.rmSync(path.join(folder, f), { force: true });
     }
   } catch {
-    // Ignore archive pruning failures.
+    // Ignore pruning failures.
   }
 }
 
-function enforceWireSize(msg) {
+function pruneArchive(dir) {
+  pruneDirectoryByLimit(path.join(dir, "archive"), (f) => MSG_FILE_RE.test(f), ARCHIVE_LIMIT);
+}
+
+function recordSeenMessageIds(dir, ids) {
+  if (!ids || ids.size === 0) return;
+  const seenDir = ensureDir(path.join(dir, "seen"));
+  const now = new Date().toISOString();
+  for (const msgId of ids) {
+    if (!MSG_ID_RE.test(msgId)) continue;
+    writeJsonAtomic(path.join(seenDir, `${msgId}.json`), { id: msgId, seenAt: now });
+  }
+  pruneDirectoryByLimit(seenDir, (f) => MSG_FILE_RE.test(f), SEEN_LIMIT);
+}
+
+function isMessageSeen(dir, msgId) {
+  return MSG_ID_RE.test(msgId) && fs.existsSync(path.join(dir, "seen", `${msgId}.json`));
+}
+
+function enforceWireSize(msg, limitBytes = MAX_WIRE_BYTES) {
   const encoded = `${JSON.stringify(msg)}\n`;
   const byteLen = Buffer.byteLength(encoded, "utf8");
-  if (byteLen > MAX_WIRE_BYTES) {
-    throw new Error(`enforceWireSize: serialized message is ${byteLen} bytes (limit ${MAX_WIRE_BYTES} bytes)`);
+  if (byteLen > limitBytes) {
+    throw new Error(`enforceWireSize: serialized message is ${byteLen} bytes (limit ${limitBytes} bytes)`);
   }
   return encoded;
+}
+
+function storeFallbackOrArchiveIfSeen(dir, msg) {
+  const inboxPath = path.join(ensureDir(path.join(dir, "inbox")), `${msg.id}.json`);
+  const archivePath = path.join(ensureDir(path.join(dir, "archive")), `${msg.id}.json`);
+  writeJsonAtomic(inboxPath, msg);
+  // Reconcile with hook-side `seen/<msgId>.json` in case an unconfirmed wake already ran UserPromptSubmit.
+  if (isMessageSeen(dir, msg.id)) {
+    try {
+      fs.renameSync(inboxPath, archivePath);
+      pruneArchive(dir);
+    } catch (err) {
+      if (err?.code !== "ENOENT") throw err;
+    }
+  }
 }
 
 /**
@@ -540,12 +577,12 @@ function enforceWireSize(msg) {
  * - Attempt direct wakeup (Claude socket or `codex queue`) BEFORE exposing the file in `inbox/`.
  * - When direct wakeup is confirmed (`wake.ok === true`), record the message directly in `archive/`
  *   so an ordinary prompt racing in parallel cannot claim and inject it a second time.
- * - When direct wakeup is unavailable, refused, or unconfirmed (`wake.ok === false`), place the
- *   message in `inbox/` so the next turn-boundary hook claims it (with `[agent-bus-id:...]`
- *   marker deduplication guarding unconfirmed socket writes).
+ * - When direct wakeup is unavailable, refused, or unconfirmed (`wake.ok === false`), write to
+ *   `inbox/` and reconcile against `seen/<msgId>.json` so even an unconfirmed wake whose prompt
+ *   already fired `UserPromptSubmit` is archived immediately without a second delivery.
  */
 async function deliverLocal(targetPeerId, msg) {
-  enforceWireSize(msg);
+  enforceWireSize(msg, MAX_RECORD_BYTES);
   const dir = peerDir(targetPeerId);
   const peer = readJson(path.join(dir, "peer.json"));
   const check = verifyPeerProcessIdentity(dir, peer);
@@ -558,7 +595,7 @@ async function deliverLocal(targetPeerId, msg) {
     throw new Error(`deliverLocal: target peer "${targetPeerId}" is not active on ${localHostName()} (${check.reason})`);
   }
 
-  const inbox = ensureDir(path.join(dir, "inbox"));
+  ensureDir(path.join(dir, "inbox"));
   const archive = ensureDir(path.join(dir, "archive"));
   const formatted = formatEnvelope(msg);
 
@@ -571,10 +608,10 @@ async function deliverLocal(targetPeerId, msg) {
         pruneArchive(dir);
         return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake };
       }
-      writeJsonAtomic(path.join(inbox, `${msg.id}.json`), msg);
+      storeFallbackOrArchiveIfSeen(dir, msg);
       return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake };
     }
-    writeJsonAtomic(path.join(inbox, `${msg.id}.json`), msg);
+    storeFallbackOrArchiveIfSeen(dir, msg);
     return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: { ok: true, mode: "inbox-queued" } };
   }
 
@@ -585,11 +622,11 @@ async function deliverLocal(targetPeerId, msg) {
       pruneArchive(dir);
       return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake };
     }
-    writeJsonAtomic(path.join(inbox, `${msg.id}.json`), msg);
+    storeFallbackOrArchiveIfSeen(dir, msg);
     return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake };
   }
 
-  writeJsonAtomic(path.join(inbox, `${msg.id}.json`), msg);
+  storeFallbackOrArchiveIfSeen(dir, msg);
   if (peer.agent === "antigravity") {
     const listener = readJson(path.join(dir, "listener.json"));
     return {
@@ -607,46 +644,110 @@ async function deliverLocal(targetPeerId, msg) {
   return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: { ok: true, mode: "inbox-queued" } };
 }
 
+function recoverOrphanedClaims(dir) {
+  const claimingDir = path.join(dir, "claiming");
+  const inboxDir = path.join(dir, "inbox");
+  let entries = [];
+  try {
+    entries = fs.readdirSync(claimingDir);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    const match = /^(\d+)-[0-9a-f]+-(m-[0-9a-z]+-[0-9a-f]+\.json)$/.exec(name);
+    if (!match) continue;
+    const claimPid = Number(match[1]);
+    const originalFile = match[2];
+    if (!isPidAlive(claimPid)) {
+      try {
+        ensureDir(inboxDir);
+        fs.renameSync(path.join(claimingDir, name), path.join(inboxDir, originalFile));
+      } catch {
+        // Ignore concurrent recovery races.
+      }
+    }
+  }
+}
+
 /**
- * Atomically claim unread messages by renaming `inbox/<file>` -> `archive/<file>` FIRST.
- * Only the single process whose POSIX `rename` succeeds reads and emits that message.
+ * Atomically stage unread messages into `claiming/<pid>-<nonce>-<file>` (outside `archive/` so
+ * concurrent archive pruning can never delete a staged message before it is read), continue past
+ * per-file errors without stranding earlier claims, and commit staged files to `archive/` via
+ * `finalize()` only after hook output has been written.
  */
-function claimUnreadMessages(id, alreadyDeliveredIds = new Set()) {
+function stageUnreadMessages(id, alreadyDeliveredIds = new Set()) {
   const dir = peerDir(id);
+  recoverOrphanedClaims(dir);
+  recordSeenMessageIds(dir, alreadyDeliveredIds);
+
   const inbox = path.join(dir, "inbox");
+  const claiming = ensureDir(path.join(dir, "claiming"));
   const archive = ensureDir(path.join(dir, "archive"));
   let files = [];
   try {
     files = fs.readdirSync(inbox).filter((f) => MSG_FILE_RE.test(f)).sort();
   } catch {
-    return [];
+    return { messages: [], finalize: () => {} };
   }
 
-  const claimed = [];
-  let movedAny = false;
+  const nonce = crypto.randomBytes(4).toString("hex");
+  const staged = [];
+  const messages = [];
+
   for (const file of files) {
     const src = path.join(inbox, file);
-    const dst = path.join(archive, file);
+    const stagePath = path.join(claiming, `${process.pid}-${nonce}-${file}`);
     try {
-      fs.renameSync(src, dst);
-      movedAny = true;
+      fs.renameSync(src, stagePath);
     } catch (err) {
       if (err?.code === "ENOENT") {
-        // Another concurrent hook invocation claimed this file first.
         continue;
       }
-      throw new Error(`claimUnreadMessages: failed to claim "${file}" for "${id}": ${err.message}`);
+      process.stderr.write(`agent-bus warn: could not claim "${file}" for "${id}": ${err.message}\n`);
+      continue;
     }
-    const msg = readJson(dst);
-    if (!msg?.id) continue;
-    if (alreadyDeliveredIds.has(msg.id)) continue;
-    claimed.push(msg);
+
+    const msg = readJson(stagePath);
+    if (!msg?.id) {
+      fs.rmSync(stagePath, { force: true });
+      continue;
+    }
+    if (alreadyDeliveredIds.has(msg.id) || isMessageSeen(dir, msg.id)) {
+      try {
+        fs.renameSync(stagePath, path.join(archive, file));
+      } catch {
+        fs.rmSync(stagePath, { force: true });
+      }
+      continue;
+    }
+    staged.push({ stagePath, archivePath: path.join(archive, file) });
+    messages.push(msg);
   }
 
-  if (movedAny) {
-    pruneArchive(dir);
-  }
-  return claimed;
+  const finalize = () => {
+    for (const item of staged) {
+      try {
+        fs.renameSync(item.stagePath, item.archivePath);
+      } catch {
+        // Ignore if already finalized.
+      }
+    }
+    if (staged.length > 0) {
+      pruneArchive(dir);
+    }
+  };
+
+  const rollback = () => {
+    for (const item of staged) {
+      try {
+        fs.renameSync(item.stagePath, path.join(inbox, path.basename(item.archivePath)));
+      } catch {
+        // Best-effort rollback on stdout failure.
+      }
+    }
+  };
+
+  return { messages, finalize, rollback };
 }
 
 function resolveSenderMetadata(explicitFrom) {
@@ -773,24 +874,33 @@ async function handleHook(flags, positional) {
     seenMarkers.add(match[1]);
   }
 
-  const messages = claimUnreadMessages(peer.id, seenMarkers);
-  if (messages.length === 0) return;
+  const { messages, finalize, rollback } = stageUnreadMessages(peer.id, seenMarkers);
+  if (messages.length === 0) {
+    finalize();
+    return;
+  }
 
   const formatted = messages.map((m) => formatEnvelope(m)).join("\n\n");
-  if (action === "inbox") {
-    if (agent === "antigravity") {
-      process.stdout.write(`${JSON.stringify({ injectSteps: [{ userMessage: formatted }] })}\n`);
-    } else {
-      process.stdout.write(
-        `${JSON.stringify({ hookSpecificOutput: { hookEventName: eventName, additionalContext: formatted } })}\n`,
-      );
+  try {
+    if (action === "inbox") {
+      if (agent === "antigravity") {
+        process.stdout.write(`${JSON.stringify({ injectSteps: [{ userMessage: formatted }] })}\n`);
+      } else {
+        process.stdout.write(
+          `${JSON.stringify({ hookSpecificOutput: { hookEventName: eventName, additionalContext: formatted } })}\n`,
+        );
+      }
+    } else if (action === "turn-end") {
+      if (agent === "antigravity") {
+        process.stdout.write(`${JSON.stringify({ decision: "continue", reason: formatted })}\n`);
+      } else {
+        process.stdout.write(`${JSON.stringify({ decision: "block", reason: formatted })}\n`);
+      }
     }
-  } else if (action === "turn-end") {
-    if (agent === "antigravity") {
-      process.stdout.write(`${JSON.stringify({ decision: "continue", reason: formatted })}\n`);
-    } else {
-      process.stdout.write(`${JSON.stringify({ decision: "block", reason: formatted })}\n`);
-    }
+    finalize();
+  } catch (err) {
+    rollback();
+    throw err;
   }
 }
 
@@ -997,46 +1107,38 @@ function isManagedHookCommand(cmd) {
   return typeof cmd === "string" && cmd.includes("agent-bus.mjs") && cmd.includes(" hook ");
 }
 
+function resolveSymlinkChain(filePath, maxHops = 20) {
+  let current = filePath;
+  for (let hop = 0; hop < maxHops; hop += 1) {
+    let lstat;
+    try {
+      lstat = fs.lstatSync(current);
+    } catch (err) {
+      if (err?.code === "ENOENT") {
+        return { targetPath: current, exists: false, stat: null };
+      }
+      throw new Error(`resolveSymlinkChain: cannot stat "${current}": ${err.message}`);
+    }
+    if (!lstat.isSymbolicLink()) {
+      return { targetPath: current, exists: true, stat: lstat };
+    }
+    const linkTarget = fs.readlinkSync(current);
+    current = path.resolve(path.dirname(current), linkTarget);
+  }
+  throw new Error(`resolveSymlinkChain: too many symlink levels resolving "${filePath}"`);
+}
+
 /**
- * Resolve symlinks and read existing JSON config strictly:
- * - Missing file (`ENOENT`) returns `{ targetPath, data: {}, mode: 0o600, exists: false }`.
- * - Symlinks resolve to their real target path so dotfile links are never detached on atomic rename.
+ * Resolve symlink chains (including multi-hop chains to not-yet-created dotfile targets)
+ * and read existing JSON config strictly:
+ * - Missing final target (`ENOENT`) returns `{ targetPath, data: {}, mode: 0o600, exists: false }`.
+ * - Every symlink in the chain stays untouched; atomic rename updates only the final target path.
  * - Corrupt JSON or unreadable files throw instead of silently overwriting user settings with `{}`.
  */
 function readConfigJsonStrict(filePath) {
-  let targetPath = filePath;
-  let lstat;
-  try {
-    lstat = fs.lstatSync(filePath);
-  } catch (err) {
-    if (err?.code === "ENOENT") {
-      return { targetPath, data: {}, mode: 0o600, exists: false };
-    }
-    throw new Error(`readConfigJsonStrict: cannot stat "${filePath}": ${err.message}`);
-  }
-
-  if (lstat.isSymbolicLink()) {
-    try {
-      targetPath = fs.realpathSync(filePath);
-    } catch (err) {
-      if (err?.code === "ENOENT") {
-        // Follow one level if symlink points to a not-yet-created dotfile target.
-        const linkTarget = fs.readlinkSync(filePath);
-        targetPath = path.resolve(path.dirname(filePath), linkTarget);
-        return { targetPath, data: {}, mode: 0o600, exists: false };
-      }
-      throw new Error(`readConfigJsonStrict: cannot resolve symlink "${filePath}": ${err.message}`);
-    }
-  }
-
-  let stat;
-  try {
-    stat = fs.statSync(targetPath);
-  } catch (err) {
-    if (err?.code === "ENOENT") {
-      return { targetPath, data: {}, mode: 0o600, exists: false };
-    }
-    throw new Error(`readConfigJsonStrict: cannot stat target "${targetPath}": ${err.message}`);
+  const { targetPath, exists, stat } = resolveSymlinkChain(filePath);
+  if (!exists) {
+    return { targetPath, data: {}, mode: 0o600, exists: false };
   }
 
   let raw;

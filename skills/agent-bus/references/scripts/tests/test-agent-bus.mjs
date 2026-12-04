@@ -688,3 +688,141 @@ test("enforces 0700/0600 state permissions, zero full-table ps calls, and determ
     sb.cleanup();
   }
 });
+
+test("reconciles unconfirmed socket wake with seen markers when UserPromptSubmit runs before sender fallback", async () => {
+  const sb = makeSandbox();
+  const sleeper = spawnSleeper();
+  const hangSock = path.join(sb.root, "hang.sock");
+  let deliveredPrompt = "";
+
+  // Server receives payload and triggers UserPromptSubmit BEFORE sender's 400ms grace timeout expires, without sending an ack!
+  const server = net.createServer((conn) => {
+    let buf = "";
+    conn.on("data", async (chunk) => {
+      buf += chunk.toString("utf8");
+      const lines = buf.split("\n").filter(Boolean);
+      if (lines.length >= 2) {
+        deliveredPrompt = JSON.parse(lines[1]).message.content;
+        await runBus(["hook", "--agent", "claude", "--pid", String(sleeper.pid), "inbox", "UserPromptSubmit"], {
+          env: sb.env,
+          input: JSON.stringify({ session_id: "claude-unconf", cwd: "/tmp", prompt: deliveredPrompt }),
+        });
+      }
+    });
+  });
+
+  await new Promise((r) => server.listen(hangSock, r));
+  try {
+    await runBus(["hook", "--agent", "claude", "--pid", String(sleeper.pid), "session-start"], {
+      env: { ...sb.env, CLAUDE_CODE_MESSAGING_SOCKET: hangSock, CLAUDE_CODE_MESSAGING_TOKEN: "t" },
+      input: JSON.stringify({ session_id: "claude-unconf", cwd: "/tmp" }),
+    });
+
+    const sendRes = JSON.parse(
+      (await runBus(["send", "--to", "claude-claude-unconf", "--message", "Once only"], { env: sb.env })).stdout,
+    );
+    assert.equal(sendRes.wake.ok, false);
+    assert.equal(sendRes.wake.mode, "claude-socket-unconfirmed");
+
+    // Subsequent ordinary prompt hook must NOT emit the message a second time!
+    const nextHook = await runBus(["hook", "--agent", "claude", "--pid", String(sleeper.pid), "inbox", "UserPromptSubmit"], {
+      env: sb.env,
+      input: JSON.stringify({ session_id: "claude-unconf", cwd: "/tmp", prompt: "Normal follow-up" }),
+    });
+    assert.equal(nextHook.stdout, "", "unconfirmed wake already observed by UserPromptSubmit must never deliver twice");
+  } finally {
+    server.close();
+    sleeper.kill("SIGKILL");
+    sb.cleanup();
+  }
+});
+
+test("preserves older unread message in claiming staging when archive already holds over 100 newer messages", async () => {
+  const sb = makeSandbox();
+  const sleeper = spawnSleeper();
+  try {
+    await runBus(["register", "--agent", "antigravity", "--session", "prune-safe", "--pid", String(sleeper.pid), "--cwd", "/tmp"], {
+      env: sb.env,
+    });
+    const pDir = path.join(sb.env.AGENT_BUS_HOME, "peers", "antigravity-prune-safe");
+    for (let i = 0; i < 105; i += 1) {
+      const id = `m-zzzzzz${String(i).padStart(3, "0")}-aaaaaaaa`;
+      fs.writeFileSync(
+        path.join(pDir, "archive", `${id}.json`),
+        JSON.stringify({ id, from: { id: "s", host: "h" }, to: "antigravity-prune-safe", body: `n-${i}`, createdAt: "2026-12-04T05:00:00.000Z" }),
+      );
+    }
+    const oldId = "m-000000000-11111111";
+    fs.writeFileSync(
+      path.join(pDir, "inbox", `${oldId}.json`),
+      JSON.stringify({ id: oldId, from: { id: "s", host: "h" }, to: "antigravity-prune-safe", body: "must-not-be-pruned", createdAt: "2026-12-04T01:00:00.000Z" }),
+    );
+
+    const out = JSON.parse(
+      (
+        await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "inbox", "PreInvocation"], {
+          env: sb.env,
+          input: JSON.stringify({ conversationId: "prune-safe", cwd: "/tmp" }),
+        })
+      ).stdout,
+    );
+    assert.match(out.injectSteps[0].userMessage, /must-not-be-pruned/);
+  } finally {
+    sleeper.kill("SIGKILL");
+    sb.cleanup();
+  }
+});
+
+test("preserves multi-hop dangling symlink chains on install and accepts exact 512 KiB wire payload over SSH", async () => {
+  const sb = makeSandbox();
+  const sleeper = spawnSleeper();
+  try {
+    const hop1Dir = path.join(sb.root, "hop1");
+    const finalDir = path.join(sb.root, "dotfiles-final");
+    fs.mkdirSync(hop1Dir, { recursive: true });
+    fs.mkdirSync(finalDir, { recursive: true });
+    fs.mkdirSync(sb.env.CODEX_HOME, { recursive: true });
+
+    const finalTarget = path.join(finalDir, "codex-hooks.json");
+    const intermediateLink = path.join(hop1Dir, "intermediate-hooks.json");
+    const entryLink = path.join(sb.env.CODEX_HOME, "hooks.json");
+    fs.symlinkSync(finalTarget, intermediateLink);
+    fs.symlinkSync(intermediateLink, entryLink);
+
+    await runBus(["install", "--clients", "codex"], { env: sb.env });
+    assert.equal(fs.lstatSync(entryLink).isSymbolicLink(), true, "entry symlink must remain intact");
+    assert.equal(fs.lstatSync(intermediateLink).isSymbolicLink(), true, "intermediate symlink must remain intact");
+    assert.equal(fs.existsSync(finalTarget), true, "final target file must be created at end of chain");
+
+    // Exact 524,288-byte wire payload accepted by ssh-endpoint even after receiver stamps hostAuthenticated
+    await runBus(["register", "--agent", "antigravity", "--session", "max-wire", "--pid", String(sleeper.pid), "--cwd", "/tmp"], {
+      env: sb.env,
+    });
+    const baseMsg = {
+      id: "m-mx8dfpxh-99887766",
+      from: { id: "c", host: "linux-box", cwd: "/tmp" },
+      to: "antigravity-max-wire",
+      body: "",
+      createdAt: "2026-12-04T03:00:00.000Z",
+    };
+    const overhead = Buffer.byteLength(`${JSON.stringify(baseMsg)}\n`, "utf8");
+    baseMsg.body = "x".repeat(512 * 1024 - overhead);
+    const wire = `${JSON.stringify(baseMsg)}\n`;
+    assert.equal(Buffer.byteLength(wire, "utf8"), 512 * 1024);
+
+    await new Promise((resolve, reject) => {
+      const child = execFile(
+        "/bin/sh",
+        [SSH_ENDPOINT, "--from-host", "linux-box"],
+        { env: { ...sb.env, SSH_ORIGINAL_COMMAND: "deliver antigravity-max-wire" } },
+        (err) => (err ? reject(err) : resolve()),
+      );
+      child.stdin.write(wire);
+      child.stdin.end();
+    });
+  } finally {
+    sleeper.kill("SIGKILL");
+    sb.cleanup();
+  }
+});
+
