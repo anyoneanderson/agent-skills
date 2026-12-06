@@ -1,0 +1,31 @@
+{
+  "article_url": "https://example.org/guides/tea",
+  "questions": [
+    {
+      "id": "tea-1",
+      "text": "紅茶を抽出する時間と、茶葉を取り出すタイミングは？"
+    }
+  ],
+  "draft": "この紅茶の抽出時間は3分である。",
+  "sources": [
+    {
+      "url": "https://example.org/instructions",
+      "text": "この例では紅茶を3分間抽出する。"
+    }
+  ],
+  "search_country": "JP",
+  "brands": [
+    {
+      "name": "Example Tea"
+    },
+    {
+      "name": "ET",
+      "context": [
+        "紅茶"
+      ]
+    }
+  ],
+  "domains": [
+    "example.org"
+  ]
+}

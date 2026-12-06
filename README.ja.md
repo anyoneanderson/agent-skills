@@ -31,6 +31,7 @@
 | [magi](skills/magi/) | 系統の異なる3つのLLM CLIへ同じ問いを独立に送り、採決結果または裏取り済みの調査レポートを、どの賢者が何を答えたかのマトリクスつきで返す |
 | [skill-suggest](skills/skill-suggest/) | プロジェクトの技術スタックを自動解析し、skills.shレジストリから最適なスキルを提案・インストール |
 | [ja-humanizer](skills/ja-humanizer/) | 本人の文体見本、語の用法、文書別の規則に沿って日本語を書く・直す。提出前に内部で検査し、完成稿を返す |
+| [geo-checker](skills/geo-checker/) | 記事原稿が読者の想定質問に答えているかをレビューし、同じ質問で検索付き AI がどのブランド・ドメイン・記事を引用するかを観測 |
 | [harness-init](skills/harness-init/) | Harness Engineering 制御ループ（Planner/Generator/Evaluator エージェント・hooks・ガードスクリプト）をプロジェクトに導入 |
 | [harness-plan](skills/harness-plan/) | epic を計画: product-spec を起草し sprint roadmap を導出、sprint ごとに tracker Issue を起票 |
 | [harness-loop](skills/harness-loop/) | Generator⇄Evaluator の自律 sprint 制御ループを rubric 収束まで実行し PR を作成 |
@@ -65,6 +66,7 @@ npx skills add anyoneanderson/agent-skills --skill agent-delegate -g -y
 npx skills add anyoneanderson/agent-skills --skill magi -g -y
 npx skills add anyoneanderson/agent-skills --skill skill-suggest -g -y
 npx skills add anyoneanderson/agent-skills --skill ja-humanizer -g -y
+npx skills add anyoneanderson/agent-skills --skill geo-checker -g -y
 
 # Harness Engineering（自律）— 先に spec-rules-init + spec-workflow-init を入れる
 npx skills add anyoneanderson/agent-skills --skill harness-init -g -y
@@ -317,15 +319,22 @@ npx skills add anyoneanderson/agent-skills --skill harness-loop -g -y
 
 17. **skill-suggest** がプロジェクトのマニフェストファイル（package.json, Cargo.toml 等）を解析し、skills.sh レジストリからベストプラクティス系スキルを検索・提案・インストール。`--agent` オプションで不要ディレクトリの生成を防止。
 
+### 記事レビューと AI 引用観測
+
+18. **geo-checker** が同じ正規 URL と想定質問を使い、公開前の原稿レビュー（`review`）と公開後の検索付き AI 引用観測（`observe`）を実行:
+    - Python 3.9+ 標準ライブラリのみの CLI（既定モデル `gpt-6.1-terra`）
+    - ブランド言及（同名別組織を分ける `context` 指定に対応）・自社ドメイン引用・対象記事引用・取得失敗を別々に判定
+    - `question_sha256`・`requested_model`・返却 `model`・`search_country` を記録し、同じ条件の観測だけを比較可能
+
 ### Harness Engineering（自律、オプション）
 
 上記 `/spec-*` フローより一歩進んだ自律レーン。**前提:** 先に **spec-rules-init** と **spec-workflow-init** を実行 — harness は `docs/coding-rules.md` / `docs/review_rules.md` / `docs/issue-to-pr-workflow.md` を、自律エージェントが従う rulebook として消費する。`/spec-*` が人間をタスク単位でループ内に残すのに対し、harness は人間が決めた境界内で sprint まるごとを自走させる。
 
-18. **harness-init** が制御ループを導入: 環境設定を一度ヒアリングし、Planner/Generator/Evaluator サブエージェント・hooks・ガードスクリプト・`.harness/` resilience ツリーを生成。プロジェクトごとに一度実行。
+19. **harness-init** が制御ループを導入: 環境設定を一度ヒアリングし、Planner/Generator/Evaluator サブエージェント・hooks・ガードスクリプト・`.harness/` resilience ツリーを生成。プロジェクトごとに一度実行。
 
-19. **harness-plan** が epic を計画: `product-spec.md` を起草し、sprint 分解/bundling 付きの `roadmap.md` を導出、sprint ごとに tracker Issue を起票。自律実行前の最後の人間介入ステップ。
+20. **harness-plan** が epic を計画: `product-spec.md` を起草し、sprint 分解/bundling 付きの `roadmap.md` を導出、sprint ごとに tracker Issue を起票。自律実行前の最後の人間介入ステップ。
 
-20. **harness-loop** が GAN 制御ループを実行: sprint ごとに contract を交渉し、Generator ⇄ Evaluator を rubric 収束（または Principal Skinner 停止）まで反復、毎 iteration で checkpoint（`progress.md` + `_state.json` + git + `metrics.jsonl`）し PR を作成。モード: interactive / continuous / autonomous-ralph / scheduled。
+21. **harness-loop** が GAN 制御ループを実行: sprint ごとに contract を交渉し、Generator ⇄ Evaluator を rubric 収束（または Principal Skinner 停止）まで反復、毎 iteration で checkpoint（`progress.md` + `_state.json` + git + `metrics.jsonl`）し PR を作成。モード: interactive / continuous / autonomous-ralph / scheduled。
 
 ## 互換性
 
