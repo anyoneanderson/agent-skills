@@ -19,15 +19,42 @@ const SSH_ENDPOINT = path.join(SCRIPTS_DIR, "ssh-endpoint.sh");
 
 function makeSandbox() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agent-bus-test-"));
+  const baseEnv = { ...process.env };
+  for (const key of Object.keys(baseEnv)) {
+    if (key.startsWith("ORCA_")) delete baseEnv[key];
+  }
   const env = {
-    ...process.env,
+    ...baseEnv,
     AGENT_BUS_HOME: path.join(root, "bus"),
+    AGENT_BUS_DISABLE_ORCA: "1",
     CLAUDE_CONFIG_DIR: path.join(root, "claude"),
     CODEX_HOME: path.join(root, "codex"),
     GEMINI_CONFIG_DIR: path.join(root, "gemini"),
   };
   const cleanup = () => fs.rmSync(root, { recursive: true, force: true });
   return { root, env, cleanup };
+}
+
+function makeOrcaEnv(sb, fakeOrcaBin, extra = {}) {
+  const env = { ...sb.env, AGENT_BUS_ORCA_BIN: fakeOrcaBin, ...extra };
+  delete env.AGENT_BUS_DISABLE_ORCA;
+  return env;
+}
+
+function writeFakeOrcaCli(dir, handlerJs) {
+  const binPath = path.join(dir, "fake-orca.mjs");
+  const source = `#!/usr/bin/env node
+import fs from "node:fs";
+const args = process.argv.slice(2);
+const stdin = fs.readFileSync(0, "utf8");
+const handler = ${handlerJs};
+const res = handler(args, stdin, process.env);
+if (res?.stderr) process.stderr.write(res.stderr);
+if (res?.stdout !== undefined) process.stdout.write(typeof res.stdout === "string" ? res.stdout : JSON.stringify(res.stdout) + "\\n");
+process.exit(res?.code ?? 0);
+`;
+  fs.writeFileSync(binPath, source, { mode: 0o755 });
+  return binPath;
 }
 
 function runBus(args, { env, input = "" } = {}) {
@@ -875,6 +902,758 @@ test("resolves relative links under symlinked config dirs via physical parent an
     assert.equal(ordinaryBeforeDirect.stdout, "", "ordinary prompt must not emit a second copy of an already-transmitted socket payload");
   } finally {
     server.close();
+    sleeper.kill("SIGKILL");
+    sb.cleanup();
+  }
+});
+
+test("registers Orca structured chat via orca status caller, caches across hooks, and avoids ambiguous fallback matches", async () => {
+  const sb = makeSandbox();
+  const sleeper = spawnSleeper();
+  try {
+    const callsLog = path.join(sb.root, "orca-calls.jsonl");
+    const fakeOrca = writeFakeOrcaCli(
+      sb.root,
+      `(args) => {
+        fs.appendFileSync(${JSON.stringify(callsLog)}, JSON.stringify(args) + "\\n");
+        if (args[0] === "status") {
+          return { stdout: { ok: true, result: { caller: { orcaSessionId: "orca_session_id:chat-uuid-1111", live: true } } } };
+        }
+        return { stdout: { ok: true, result: {} } };
+      }`,
+    );
+
+    const orcaEnv = makeOrcaEnv(sb, fakeOrca, {
+      ORCA_STRUCTURED_SESSION: "1",
+      ORCA_CLI_COMMAND: fakeOrca,
+    });
+
+    await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "session-start"], {
+      env: orcaEnv,
+      input: JSON.stringify({ conversationId: "agy-orca-1", cwd: "/tmp/repo-a" }),
+    });
+
+    const pDir = path.join(sb.env.AGENT_BUS_HOME, "peers", "antigravity-agy-orca-1");
+    const peerRaw = fs.readFileSync(path.join(pDir, "peer.json"), "utf8");
+    const peer = JSON.parse(peerRaw);
+    const wakeup = JSON.parse(fs.readFileSync(path.join(pDir, "wakeup.json"), "utf8"));
+
+    assert.equal(peer.orca.sessionId, "orca_session_id:chat-uuid-1111");
+    assert.equal(peer.orca.kind, "chat");
+    assert.equal(peer.orca.cliCommand, undefined, "peer.json must not expose local cliCommand path");
+    assert.equal(wakeup.orca.cliCommand, fakeOrca);
+    assert.equal(fs.statSync(path.join(pDir, "wakeup.json")).mode & 0o777, 0o600);
+
+    // Second hook invocation must reuse cached orca.sessionId without calling `orca status` again
+    await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "inbox", "PreInvocation"], {
+      env: orcaEnv,
+      input: JSON.stringify({ conversationId: "agy-orca-1", cwd: "/tmp/repo-a" }),
+    });
+    const calls = fs
+      .readFileSync(callsLog, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.equal(calls.filter((c) => c[0] === "status").length, 1, "orca status should only be queried once per peer");
+
+    // Older Orca without caller in status: single unique match in agent list succeeds, ambiguous match refuses to guess
+    const fallbackOrca = writeFakeOrcaCli(
+      sb.root,
+      `(args) => {
+        if (args[0] === "status") return { stdout: { ok: true, result: {} } };
+        if (args[0] === "agent" && args[1] === "list") {
+          return {
+            stdout: {
+              ok: true,
+              result: {
+                agents: [
+                  { orcaSessionId: "unique-2222", kind: "chat", agent: "antigravity", state: "working", worktreeId: "r1::/tmp/unique-repo" },
+                  { orcaSessionId: "ambig-3333", kind: "chat", agent: "antigravity", state: "working", worktreeId: "r2::/tmp/ambig-repo" },
+                  { orcaSessionId: "ambig-4444", kind: "chat", agent: "antigravity", state: "working", worktreeId: "r2::/tmp/ambig-repo" },
+                ],
+              },
+            },
+          };
+        }
+        return { stdout: { ok: true, result: {} } };
+      }`,
+    );
+    const fbEnv = makeOrcaEnv(sb, fallbackOrca, { ORCA_STRUCTURED_SESSION: "1", ORCA_CLI_COMMAND: fallbackOrca });
+    await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "session-start"], {
+      env: fbEnv,
+      input: JSON.stringify({ conversationId: "agy-fb-unique", cwd: "/tmp/unique-repo" }),
+    });
+    const uniquePeer = JSON.parse(
+      fs.readFileSync(path.join(sb.env.AGENT_BUS_HOME, "peers", "antigravity-agy-fb-unique", "peer.json"), "utf8"),
+    );
+    assert.equal(uniquePeer.orca.sessionId, "orca_session_id:unique-2222");
+
+    await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "session-start"], {
+      env: fbEnv,
+      input: JSON.stringify({ conversationId: "agy-fb-ambig", cwd: "/tmp/ambig-repo" }),
+    });
+    const ambigPeer = JSON.parse(
+      fs.readFileSync(path.join(sb.env.AGENT_BUS_HOME, "peers", "antigravity-agy-fb-ambig", "peer.json"), "utf8"),
+    );
+    assert.equal(ambigPeer.orca, undefined, "ambiguous agent list fallback must not guess an orcaSessionId");
+  } finally {
+    sleeper.kill("SIGKILL");
+    sb.cleanup();
+  }
+});
+
+test("wakes Antigravity Orca chat without watch via orca agent send and prevents double injection on race or failure", async () => {
+  const sb = makeSandbox();
+  const sleeper = spawnSleeper();
+  try {
+    const sendsLog = path.join(sb.root, "orca-sends.jsonl");
+    const modeFile = path.join(sb.root, "orca-mode.txt");
+    fs.writeFileSync(modeFile, "ok");
+    const fakeOrca = writeFakeOrcaCli(
+      sb.root,
+      `(args) => {
+        if (args[0] === "status") {
+          return { stdout: { ok: true, result: { caller: { orcaSessionId: "orca_session_id:agy-chat-9999", live: true } } } };
+        }
+        if (args[0] === "agent" && args[1] === "send") {
+          fs.appendFileSync(${JSON.stringify(sendsLog)}, JSON.stringify(args) + "\\n");
+          const mode = fs.readFileSync(${JSON.stringify(modeFile)}, "utf8").trim();
+          if (mode === "fail") {
+            return { code: 1, stdout: { ok: false, error: { message: "runtime_unavailable" } } };
+          }
+          return { stdout: { ok: true, result: { accepted: true, requestId: "req-wake-1" } } };
+        }
+        return { stdout: { ok: true, result: {} } };
+      }`,
+    );
+    const orcaEnv = makeOrcaEnv(sb, fakeOrca, { ORCA_STRUCTURED_SESSION: "1", ORCA_CLI_COMMAND: fakeOrca });
+
+    await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "session-start"], {
+      env: orcaEnv,
+      input: JSON.stringify({ conversationId: "agy-no-watch", cwd: "/tmp/ui" }),
+    });
+
+    // Send WITHOUT any `watch` process armed
+    const sendRes = JSON.parse(
+      (
+        await runBus(["send", "--to", "antigravity-agy-no-watch", "--message", "Deploy preview passed"], {
+          env: orcaEnv,
+        })
+      ).stdout,
+    );
+    assert.equal(sendRes.wake.ok, true);
+    assert.equal(sendRes.wake.mode, "orca-agent-send");
+    assert.equal(sendRes.wake.orcaSessionId, "orca_session_id:agy-chat-9999");
+    assert.equal(sendRes.wake.requestId, "req-wake-1");
+
+    const sentArgs = JSON.parse(fs.readFileSync(sendsLog, "utf8").trim());
+    const textIdx = sentArgs.indexOf("--text");
+    assert.ok(textIdx > 0, "orca agent send must pass --text");
+    const wakeText = sentArgs[textIdx + 1];
+    assert.match(wakeText, /^\[agent-bus-wake\]/);
+    assert.doesNotMatch(wakeText, /\[agent-bus-id:/, "wake nudge must omit agent-bus-id marker so hook injects once");
+    assert.doesNotMatch(wakeText, /Deploy preview passed/, "wake nudge must not duplicate full message body");
+
+    // PreInvocation hook delivers the full envelope exactly once
+    const firstHook = JSON.parse(
+      (
+        await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "inbox", "PreInvocation"], {
+          env: orcaEnv,
+          input: JSON.stringify({ conversationId: "agy-no-watch", cwd: "/tmp/ui" }),
+        })
+      ).stdout,
+    );
+    assert.match(firstHook.injectSteps[0].userMessage, /Deploy preview passed/);
+
+    // Second PreInvocation (e.g. if an ordinary prompt raced ahead of the wake turn) emits nothing
+    const secondHook = await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "inbox", "PreInvocation"], {
+      env: orcaEnv,
+      input: JSON.stringify({ conversationId: "agy-no-watch", cwd: "/tmp/ui" }),
+    });
+    assert.equal(secondHook.stdout, "", "subsequent hook invocation must not re-inject already-seen message");
+
+    // Failure fallback: when orca agent send fails, payload stays in inbox and delivers on next turn
+    fs.writeFileSync(modeFile, "fail");
+    const failRes = JSON.parse(
+      (
+        await runBus(["send", "--to", "antigravity-agy-no-watch", "--message", "Queued despite Orca outage"], {
+          env: orcaEnv,
+        })
+      ).stdout,
+    );
+    assert.equal(failRes.wake.ok, false);
+    assert.equal(failRes.wake.mode, "orca-agent-send-error");
+    const recoveredHook = JSON.parse(
+      (
+        await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "inbox", "PreInvocation"], {
+          env: orcaEnv,
+          input: JSON.stringify({ conversationId: "agy-no-watch", cwd: "/tmp/ui" }),
+        })
+      ).stdout,
+    );
+    assert.match(recoveredHook.injectSteps[0].userMessage, /Queued despite Orca outage/);
+  } finally {
+    sleeper.kill("SIGKILL");
+    sb.cleanup();
+  }
+});
+
+test("keeps idle Orca structured chat reachable after child CLI PID exits and prunes once Orca closes it", async () => {
+  const sb = makeSandbox();
+  const sleeper = spawnSleeper();
+  try {
+    const stateFile = path.join(sb.root, "chat-state.txt");
+    fs.writeFileSync(stateFile, "done");
+    const fakeOrca = writeFakeOrcaCli(
+      sb.root,
+      `(args) => {
+        const state = fs.readFileSync(${JSON.stringify(stateFile)}, "utf8").trim();
+        if (args[0] === "status") {
+          return { stdout: { ok: true, result: { caller: { orcaSessionId: "orca_session_id:idle-chat-5555", live: true } } } };
+        }
+        if (args[0] === "agent" && args[1] === "list") {
+          const agents = state === "closed"
+            ? []
+            : [{ orcaSessionId: "idle-chat-5555", kind: "chat", agent: "antigravity", state, worktreeId: "r1::/tmp/idle-proj" }];
+          return { stdout: { ok: true, result: { agents, hostScope: { hostIds: ["local"], omittedHostSelectors: [] } } } };
+        }
+        if (args[0] === "agent" && args[1] === "show") {
+          const places = state === "closed"
+            ? []
+            : [{ orcaSessionId: "idle-chat-5555", kind: "chat", agent: "antigravity", state }];
+          return { stdout: { ok: true, result: { orcaSessionId: "idle-chat-5555", kind: "chat", places } } };
+        }
+        if (args[0] === "agent" && args[1] === "send") {
+          return { stdout: { ok: true, result: { accepted: true, requestId: "req-idle-wake" } } };
+        }
+        return { stdout: { ok: true, result: {} } };
+      }`,
+    );
+    const orcaEnv = makeOrcaEnv(sb, fakeOrca, { ORCA_STRUCTURED_SESSION: "1", ORCA_CLI_COMMAND: fakeOrca });
+
+    await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "session-start"], {
+      env: orcaEnv,
+      input: JSON.stringify({ conversationId: "agy-idle-peer", cwd: "/tmp/idle-proj" }),
+    });
+
+    // Terminate the underlying CLI process to simulate Orca putting a `state: "done"` chat to sleep
+    sleeper.kill("SIGKILL");
+    await new Promise((r) => sleeper.once("exit", r));
+
+    const listed = JSON.parse((await runBus(["list", "--local", "--json"], { env: orcaEnv })).stdout);
+    assert.equal(listed.peers.length, 1, "sleeping Orca chat must remain listed when Orca still tracks it");
+    assert.equal(listed.peers[0].id, "antigravity-agy-idle-peer");
+    assert.equal(listed.peers[0].pidAlive, false);
+    assert.equal(listed.peers[0].orca.state, "done");
+
+    // Sending wakes the sleeping Orca chat cleanly
+    const wakeRes = JSON.parse(
+      (await runBus(["send", "--to", "antigravity-agy-idle-peer", "--message", "Wake up from done state"], { env: orcaEnv })).stdout,
+    );
+    assert.equal(wakeRes.wake.ok, true);
+    assert.equal(wakeRes.wake.mode, "orca-agent-send");
+
+    // Once Orca reports the chat closed, delivery fails and prunes stale metadata
+    fs.writeFileSync(stateFile, "closed");
+    await assert.rejects(
+      () => runBus(["send", "--to", "antigravity-agy-idle-peer", "--message", "Closed chat"], { env: orcaEnv }),
+      /orca-session-closed/,
+    );
+    assert.equal(
+      fs.existsSync(path.join(sb.env.AGENT_BUS_HOME, "peers", "antigravity-agy-idle-peer", "peer.json")),
+      false,
+      "closed Orca peer metadata must be removed",
+    );
+  } finally {
+    sleeper.kill("SIGKILL");
+    sb.cleanup();
+  }
+});
+
+test("keeps Claude native socket priority in Orca, falls back to Orca on refused/unconfirmed sockets, and supports --transport overrides", async () => {
+  const sb = makeSandbox();
+  const sleeper = spawnSleeper();
+  const okSock = path.join(sb.root, "ok.sock");
+  const refusedSock = path.join(sb.root, "refused.sock");
+  const unconfSock = path.join(sb.root, "unconf.sock");
+  const sendsLog = path.join(sb.root, "claude-orca-sends.jsonl");
+  let delayedSocketPayload = "";
+
+  const okServer = net.createServer((conn) => {
+    conn.on("data", () => {
+      conn.write('{"status":"delivered"}\n');
+      conn.end();
+    });
+  });
+  const refusedServer = net.createServer((conn) => {
+    conn.on("data", () => {
+      conn.write('{"status":"refused"}\n');
+      conn.end();
+    });
+  });
+  const unconfServer = net.createServer((conn) => {
+    let buf = "";
+    conn.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      const lines = buf.split("\n").filter(Boolean);
+      if (lines.length >= 1) {
+        try {
+          delayedSocketPayload = JSON.parse(lines[lines.length - 1]).message.content;
+        } catch {
+          // Ignore partial chunks
+        }
+      }
+      // Close without ack line -> triggers claude-socket-unconfirmed
+      conn.end();
+    });
+  });
+
+  await new Promise((r) => okServer.listen(okSock, r));
+  await new Promise((r) => refusedServer.listen(refusedSock, r));
+  await new Promise((r) => unconfServer.listen(unconfSock, r));
+  try {
+    const fakeOrca = writeFakeOrcaCli(
+      sb.root,
+      `(args) => {
+        if (args[0] === "status") {
+          return { stdout: { ok: true, result: { caller: { orcaSessionId: "orca_session_id:claude-orca-7777", live: true } } } };
+        }
+        if (args[0] === "agent" && args[1] === "send") {
+          fs.appendFileSync(${JSON.stringify(sendsLog)}, JSON.stringify(args) + "\\n");
+          return { stdout: { ok: true, result: { accepted: true, requestId: "req-cc-fallback" } } };
+        }
+        return { stdout: { ok: true, result: {} } };
+      }`,
+    );
+    const baseOrcaEnv = makeOrcaEnv(sb, fakeOrca, { ORCA_STRUCTURED_SESSION: "1", ORCA_CLI_COMMAND: fakeOrca });
+
+    // 1. Healthy socket: native socket wins under --transport auto; Orca is NOT called
+    await runBus(["hook", "--agent", "claude", "--pid", String(sleeper.pid), "session-start"], {
+      env: { ...baseOrcaEnv, CLAUDE_CODE_MESSAGING_SOCKET: okSock },
+      input: JSON.stringify({ session_id: "cc-ok", cwd: "/tmp/cc" }),
+    });
+    const okRes = JSON.parse(
+      (await runBus(["send", "--to", "claude-cc-ok", "--message", "Native socket first"], { env: baseOrcaEnv })).stdout,
+    );
+    assert.equal(okRes.wake.mode, "claude-socket");
+    assert.equal(fs.existsSync(sendsLog), false, "Orca should not be called when native Claude socket succeeds");
+
+    // 2. Explicit --transport orca bypasses healthy socket and wakes via Orca
+    const forcedOrcaRes = JSON.parse(
+      (
+        await runBus(["send", "--to", "claude-cc-ok", "--transport", "orca", "--message", "Forced Orca transport"], {
+          env: baseOrcaEnv,
+        })
+      ).stdout,
+    );
+    assert.equal(forcedOrcaRes.wake.ok, true);
+    assert.equal(forcedOrcaRes.wake.mode, "orca-agent-send");
+
+    // 3. Refused socket falls back to Orca under --transport auto, but stays native under --transport native
+    await runBus(["hook", "--agent", "claude", "--pid", String(sleeper.pid), "session-start"], {
+      env: { ...baseOrcaEnv, CLAUDE_CODE_MESSAGING_SOCKET: refusedSock },
+      input: JSON.stringify({ session_id: "cc-ref", cwd: "/tmp/cc" }),
+    });
+    const fbRes = JSON.parse(
+      (await runBus(["send", "--to", "claude-cc-ref", "--message", "Fallback on refusal"], { env: baseOrcaEnv })).stdout,
+    );
+    assert.equal(fbRes.wake.ok, true);
+    assert.equal(fbRes.wake.mode, "orca-agent-send");
+    assert.equal(fbRes.wake.fallbackFrom, "claude-socket-refused");
+
+    const nativeOnlyRes = JSON.parse(
+      (
+        await runBus(["send", "--to", "claude-cc-ref", "--transport", "native", "--message", "Stay native"], {
+          env: baseOrcaEnv,
+        })
+      ).stdout,
+    );
+    assert.equal(nativeOnlyRes.wake.ok, false);
+    assert.equal(nativeOnlyRes.wake.mode, "claude-socket-refused");
+
+    // 4. Unconfirmed socket falls back to Orca; if delayed socket prompt fires UserPromptSubmit first,
+    //    the wake turn's subsequent UserPromptSubmit injects NOTHING (zero duplicate).
+    await runBus(["hook", "--agent", "claude", "--pid", String(sleeper.pid), "session-start"], {
+      env: { ...baseOrcaEnv, CLAUDE_CODE_MESSAGING_SOCKET: unconfSock },
+      input: JSON.stringify({ session_id: "cc-unconf", cwd: "/tmp/cc" }),
+    });
+    const unconfRes = JSON.parse(
+      (await runBus(["send", "--to", "claude-cc-unconf", "--message", "Deduplicated fallback"], { env: baseOrcaEnv })).stdout,
+    );
+    assert.equal(unconfRes.wake.ok, true);
+    assert.equal(unconfRes.wake.mode, "orca-agent-send");
+    assert.equal(unconfRes.wake.fallbackFrom, "claude-socket-unconfirmed");
+    assert.match(delayedSocketPayload, /\[agent-bus-id:m-/);
+
+    // Delayed socket prompt arrives first and runs UserPromptSubmit -> marks seen & archives inbox copy
+    const socketTurnHook = await runBus(
+      ["hook", "--agent", "claude", "--pid", String(sleeper.pid), "inbox", "UserPromptSubmit"],
+      {
+        env: baseOrcaEnv,
+        input: JSON.stringify({ session_id: "cc-unconf", cwd: "/tmp/cc", prompt: delayedSocketPayload }),
+      },
+    );
+    assert.equal(socketTurnHook.stdout, "", "socket prompt carrying [agent-bus-id] must not double-inject from inbox");
+
+    // Subsequent Orca wake-nudge turn runs UserPromptSubmit -> inbox is empty, zero duplicate
+    const wakeTurnHook = await runBus(
+      ["hook", "--agent", "claude", "--pid", String(sleeper.pid), "inbox", "UserPromptSubmit"],
+      {
+        env: baseOrcaEnv,
+        input: JSON.stringify({ session_id: "cc-unconf", cwd: "/tmp/cc", prompt: "[agent-bus-wake] check inbox" }),
+      },
+    );
+    assert.equal(wakeTurnHook.stdout, "", "wake turn after delayed socket delivery must emit nothing");
+  } finally {
+    okServer.close();
+    refusedServer.close();
+    unconfServer.close();
+    sleeper.kill("SIGKILL");
+    sb.cleanup();
+  }
+});
+
+test("wakes remote SSH peer via stored Orca CLI and supports Orca terminal wakeup plus direct local and paired Orca transport", async () => {
+  const sb = makeSandbox();
+  const sleeper = spawnSleeper();
+  try {
+    const opsLog = path.join(sb.root, "orca-ops.jsonl");
+    const fakeOrca = writeFakeOrcaCli(
+      sb.root,
+      `(args, stdin) => {
+        fs.appendFileSync(${JSON.stringify(opsLog)}, JSON.stringify({ args, stdin }) + "\\n");
+        if (args[0] === "status") {
+          return { stdout: { ok: true, result: { caller: { orcaSessionId: "orca_session_id:local-term-8888", live: true } } } };
+        }
+        if (args[0] === "agent" && args[1] === "list") {
+          const envIdx = args.indexOf("--environment");
+          const envName = envIdx >= 0 ? args[envIdx + 1] : null;
+          if (envName === "wsl") {
+            return {
+              stdout: {
+                ok: true,
+                result: {
+                  agents: [
+                    {
+                      orcaSessionId: "wsl-chat-aaaa",
+                      kind: "chat",
+                      agent: "antigravity",
+                      state: "done",
+                      worktreeId: "r-wsl::/home/alice/api",
+                      workspace: "main",
+                      repo: "api",
+                    },
+                  ],
+                  hostScope: { hostIds: ["local"], omittedHostSelectors: [] },
+                },
+              },
+            };
+          }
+          return {
+            stdout: {
+              ok: true,
+              result: {
+                agents: [
+                  {
+                    orcaSessionId: "local-chat-bbbb",
+                    kind: "chat",
+                    agent: "codex",
+                    state: "done",
+                    worktreeId: "r-local::/tmp/web",
+                    workspace: "main",
+                    repo: "web",
+                  },
+                ],
+                hostScope: {
+                  hostIds: ["local"],
+                  omittedHostSelectors: [{ hostId: "runtime:wsl", selector: "--environment wsl" }],
+                },
+              },
+            },
+          };
+        }
+        if (args[0] === "agent" && args[1] === "send") {
+          return { stdout: { ok: true, result: { accepted: true, requestId: "req-direct-1" } } };
+        }
+        if (args[0] === "orchestration" && args[1] === "send") {
+          return { stdout: { ok: true, result: { messageId: "orch-msg-1" } } };
+        }
+        return { stdout: { ok: true, result: {} } };
+      }`,
+    );
+
+    // 1. Orca terminal registration (ORCA_TERMINAL_HANDLE) + wakeup via `orca orchestration send`
+    const termEnv = makeOrcaEnv(sb, fakeOrca, { ORCA_TERMINAL_HANDLE: "term_abc123", ORCA_CLI_COMMAND: fakeOrca });
+    await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "session-start"], {
+      env: termEnv,
+      input: JSON.stringify({ conversationId: "agy-orca-term", cwd: "/tmp/term-proj" }),
+    });
+    const termWake = JSON.parse(
+      (await runBus(["send", "--to", "antigravity-agy-orca-term", "--message", "Terminal ping"], { env: termEnv })).stdout,
+    );
+    assert.equal(termWake.wake.ok, true);
+    assert.equal(termWake.wake.mode, "orca-orchestration-send");
+    assert.equal(termWake.wake.to, "term_abc123");
+
+    // 2. Remote SSH endpoint (`ssh-endpoint.sh` has no ORCA_* env vars) wakes a registered Orca chat using wakeup.json's cliCommand
+    const wslOrcaEnv = makeOrcaEnv(sb, fakeOrca, { ORCA_STRUCTURED_SESSION: "1", ORCA_CLI_COMMAND: fakeOrca });
+    await runBus(
+      [
+        "register",
+        "--agent",
+        "antigravity",
+        "--session",
+        "wsl-ssh-target",
+        "--pid",
+        String(sleeper.pid),
+        "--cwd",
+        "/home/alice/api",
+        "--orca-session",
+        "orca_session_id:wsl-chat-ssh-1",
+        "--orca-kind",
+        "chat",
+        "--orca-cli",
+        fakeOrca,
+      ],
+      { env: wslOrcaEnv },
+    );
+    const sshDeliverEnv = { ...sb.env };
+    delete sshDeliverEnv.AGENT_BUS_DISABLE_ORCA;
+    const sshMsg = {
+      id: "m-mx900000-aabbccdd",
+      from: { id: "claude-mac", host: "spoof", cwd: "/tmp" },
+      to: "antigravity-wsl-ssh-target",
+      body: "Delivered over SSH then woken by Orca",
+      createdAt: new Date().toISOString(),
+    };
+    const sshOut = await new Promise((resolve, reject) => {
+      const child = execFile(
+        "/bin/sh",
+        [SSH_ENDPOINT, "--from-host", "mac-dev"],
+        { env: { ...sshDeliverEnv, SSH_ORIGINAL_COMMAND: "deliver antigravity-wsl-ssh-target" } },
+        (err, stdout) => (err ? reject(err) : resolve(stdout)),
+      );
+      child.stdin.write(`${JSON.stringify(sshMsg)}\n`);
+      child.stdin.end();
+    });
+    const sshParsed = JSON.parse(sshOut);
+    assert.equal(sshParsed.wake.ok, true);
+    assert.equal(sshParsed.wake.mode, "orca-agent-send");
+    assert.equal(sshParsed.wake.orcaSessionId, "orca_session_id:wsl-chat-ssh-1");
+
+    // 3. `list --json` inside Orca discovers both local and paired (`wsl`) Orca sessions automatically
+    const orcaListEnv = makeOrcaEnv(sb, fakeOrca, { ORCA_CLI_COMMAND: fakeOrca });
+    const listed = JSON.parse((await runBus(["list", "--json"], { env: orcaListEnv })).stdout);
+    assert.ok(listed.peers.some((p) => p.id === "orca_session_id:local-chat-bbbb" && p.transport === "orca"));
+    assert.ok(listed.peers.some((p) => p.id === "orca_session_id:wsl-chat-aaaa" && p.host === "wsl" && p.transport === "orca"));
+
+    // 4. Direct send to paired Orca chat (`orca_session_id:wsl-chat-aaaa@wsl`) uses `orca agent send --environment wsl`
+    //    with `sender_check="orca-paired"`, and direct send to paired Orca terminal uses `orca orchestration send --on wsl`.
+    const pairedChatRes = JSON.parse(
+      (
+        await runBus(["send", "--to", "orca_session_id:wsl-chat-aaaa@wsl", "--message", "Hello across Orca pairing"], {
+          env: orcaListEnv,
+        })
+      ).stdout,
+    );
+    assert.equal(pairedChatRes.transport, "orca");
+    assert.equal(pairedChatRes.wake.mode, "orca-agent-send");
+    assert.equal(pairedChatRes.wake.environment, "wsl");
+
+    const pairedTermRes = JSON.parse(
+      (
+        await runBus(["send", "--to", "term_wsl999@wsl", "--message", "Run tests in paired terminal"], {
+          env: orcaListEnv,
+        })
+      ).stdout,
+    );
+    assert.equal(pairedTermRes.transport, "orca");
+    assert.equal(pairedTermRes.wake.mode, "orca-orchestration-send");
+    assert.equal(pairedTermRes.wake.environment, "wsl");
+
+    // 5. Large direct payload (>32 KiB) automatically switches from argv `agent send` to stdin `orchestration send --body-file -`
+    const largeBody = "L".repeat(35 * 1024);
+    const largeRes = JSON.parse(
+      (
+        await runBus(["send", "--to", "orca_session_id:local-chat-bbbb", "--stdin"], {
+          env: orcaListEnv,
+          input: largeBody,
+        })
+      ).stdout,
+    );
+    assert.equal(largeRes.wake.mode, "orca-orchestration-send");
+
+    const ops = fs
+      .readFileSync(opsLog, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    const pairedSendOp = ops.find((o) => o.args[0] === "agent" && o.args[1] === "send" && o.args.includes("wsl"));
+    assert.ok(pairedSendOp, "paired Orca chat send must invoke orca agent send --environment wsl");
+    assert.match(pairedSendOp.args[pairedSendOp.args.indexOf("--text") + 1], /sender_check="orca-paired"/);
+
+    const pairedTermOp = ops.find((o) => o.args[0] === "orchestration" && o.args[1] === "send" && o.args.includes("term_wsl999"));
+    assert.ok(pairedTermOp && pairedTermOp.args.includes("--on") && pairedTermOp.args.includes("wsl"));
+    assert.match(pairedTermOp.stdin, /Run tests in paired terminal/);
+
+    // 6. `status --json` reports Orca availability and paired environments
+    const statusRes = JSON.parse((await runBus(["status", "--json"], { env: orcaListEnv })).stdout);
+    assert.equal(statusRes.orca.available, true);
+    assert.deepEqual(statusRes.orca.pairedEnvironments, ["wsl"]);
+  } finally {
+    sleeper.kill("SIGKILL");
+    sb.cleanup();
+  }
+});
+
+test("deduplicates Orca sessions against registered/SSH peers, falls back for Codex, skips already-seen resends, and rejects unsafe Orca flags", async () => {
+  const sb = makeSandbox();
+  const sleeper = spawnSleeper();
+  try {
+    const sendsLog = path.join(sb.root, "dedup-sends.jsonl");
+    const fakeOrca = writeFakeOrcaCli(
+      sb.root,
+      `(args) => {
+        if (args[0] === "agent" && args[1] === "list") {
+          const envIdx = args.indexOf("--environment");
+          const envName = envIdx >= 0 ? args[envIdx + 1] : null;
+          if (envName === "wsl") {
+            return {
+              stdout: {
+                ok: true,
+                result: {
+                  agents: [
+                    { orcaSessionId: "shared-wsl-1111", kind: "chat", agent: "codex", state: "done", worktreeId: "r::/home/alice/svc" },
+                  ],
+                  hostScope: { hostIds: ["local"], omittedHostSelectors: [] },
+                },
+              },
+            };
+          }
+          return {
+            stdout: {
+              ok: true,
+              result: {
+                agents: [
+                  { orcaSessionId: "shared-local-2222", kind: "chat", agent: "codex", state: "working", worktreeId: "r::/tmp/local-svc" },
+                ],
+                hostScope: {
+                  hostIds: ["local"],
+                  omittedHostSelectors: [{ hostId: "runtime:wsl", selector: "--environment wsl" }],
+                },
+              },
+            },
+          };
+        }
+        if (args[0] === "agent" && args[1] === "send") {
+          fs.appendFileSync(${JSON.stringify(sendsLog)}, JSON.stringify(args) + "\\n");
+          return { stdout: { ok: true, result: { accepted: true, requestId: "req-codex-fb" } } };
+        }
+        return { stdout: { ok: true, result: {} } };
+      }`,
+    );
+    const fakeSsh = path.join(sb.root, "fake-ssh-orca.sh");
+    fs.writeFileSync(
+      fakeSsh,
+      `#!/bin/sh
+echo '{"peers":[{"id":"codex-wsl-1","agent":"codex","pid":9999,"cwd":"/home/alice/svc","hasSocket":false,"orca":{"sessionId":"orca_session_id:shared-wsl-1111","kind":"chat"}}]}'
+`,
+      { mode: 0o755 },
+    );
+    const brokenCodex = path.join(sb.root, "broken-codex.sh");
+    fs.writeFileSync(brokenCodex, "#!/bin/sh\necho 'queue failed' >&2\nexit 1\n", { mode: 0o755 });
+
+    fs.mkdirSync(sb.env.AGENT_BUS_HOME, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(sb.env.AGENT_BUS_HOME, "hosts.json"),
+      JSON.stringify({ self: "mac-dev", remotes: { wsl: { ssh: "wsl-bus" } } }),
+    );
+
+    const orcaEnv = makeOrcaEnv(sb, fakeOrca, {
+      ORCA_CLI_COMMAND: fakeOrca,
+      AGENT_BUS_SSH_BIN: fakeSsh,
+      AGENT_BUS_CODEX_BIN: brokenCodex,
+    });
+
+    await runBus(
+      [
+        "register",
+        "--agent",
+        "codex",
+        "--session",
+        "codex-local-1",
+        "--pid",
+        String(sleeper.pid),
+        "--cwd",
+        "/tmp/local-svc",
+        "--orca-session",
+        "orca_session_id:shared-local-2222",
+        "--orca-kind",
+        "chat",
+        "--orca-cli",
+        fakeOrca,
+      ],
+      { env: orcaEnv },
+    );
+
+    // 1. Both local and WSL peers share orcaSessionId with Orca agent list -> merged into 2 total peers, not 4!
+    const listed = JSON.parse((await runBus(["list", "--json"], { env: orcaEnv })).stdout);
+    assert.equal(listed.peers.length, 2, "Orca agent list entries matching registered/SSH peers must deduplicate");
+    const localCodex = listed.peers.find((p) => p.id === "codex-codex-local-1");
+    const wslCodex = listed.peers.find((p) => p.id === "codex-wsl-1");
+    assert.equal(localCodex?.orca?.state, "working");
+    assert.equal(wslCodex?.orca?.state, "done");
+
+    // 2. Codex `codex queue` failure falls back cleanly to Orca `agent send`
+    const fb = JSON.parse(
+      (await runBus(["send", "--to", "codex-codex-local-1", "--message", "Fallback for Codex"], { env: orcaEnv })).stdout,
+    );
+    assert.equal(fb.wake.ok, true);
+    assert.equal(fb.wake.mode, "orca-agent-send");
+    assert.equal(fb.wake.fallbackFrom, "codex-queue-error");
+
+    // 3. Re-delivering an already-seen message ID via deliver-stdin archives immediately without waking Orca again
+    const pDir = path.join(sb.env.AGENT_BUS_HOME, "peers", "codex-codex-local-1");
+    fs.writeFileSync(path.join(pDir, "seen", "m-already01-12345678.json"), JSON.stringify({ id: "m-already01-12345678" }));
+    const sendsBefore = fs.readFileSync(sendsLog, "utf8").trim().split("\n").length;
+    const resendOut = JSON.parse(
+      (
+        await runBus(["deliver-stdin", "codex-codex-local-1", "--from-host", "wsl"], {
+          env: orcaEnv,
+          input: JSON.stringify({
+            id: "m-already01-12345678",
+            from: { id: "codex-wsl-1", host: "wsl" },
+            to: "codex-codex-local-1",
+            body: "Already processed",
+            createdAt: new Date().toISOString(),
+          }),
+        })
+      ).stdout,
+    );
+    assert.equal(resendOut.wake.mode, "already-seen");
+    const sendsAfter = fs.readFileSync(sendsLog, "utf8").trim().split("\n").length;
+    assert.equal(sendsAfter, sendsBefore, "already-seen message must not trigger a second Orca wake");
+
+    // 4. Unsafe Orca environment / session ID inputs are rejected
+    await assert.rejects(
+      () => runBus(["send", "--to", "orca_session_id:abc12345@-evil", "--message", "hi"], { env: orcaEnv }),
+      /invalid Orca environment/,
+    );
+    await assert.rejects(
+      () =>
+        runBus(["send", "--to", "orca_session_id:abc12345", "--orca-env=--bad-flag", "--message", "hi"], {
+          env: orcaEnv,
+        }),
+      /invalid Orca environment/,
+    );
+    await assert.rejects(
+      () =>
+        runBus(["send", "--to", "orca_session_id:abc12345", "--orca-env", "--bad-flag", "--message", "hi"], {
+          env: orcaEnv,
+        }),
+      /missing value for --orca-env/,
+    );
+  } finally {
     sleeper.kill("SIGKILL");
     sb.cleanup();
   }

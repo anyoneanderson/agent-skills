@@ -111,3 +111,12 @@ ssh linux-box-bus "uname -a"
 # Must show remote linux-box as reachable
 node ~/.agents/skills/agent-bus/references/scripts/agent-bus.mjs status
 ```
+
+## 4. Running Inside Orca (Structured Chats, Terminals, and Paired Servers)
+
+No extra installation steps are needed when sessions run inside Orca:
+
+1. **No `watch` process in Orca structured chats (`ORCA_STRUCTURED_SESSION=1`)**: end your turn normally so Orca marks the chat `state: "done"` and keeps interactive chat input immediately responsive. When another session (local or over SSH) runs `agent-bus send`, `agent-bus` saves the message to `inbox/` and triggers `orca agent send` with a short wake nudge so the hook injects `<agent-bus-message>` once.
+2. **CLI resolution**: `agent-bus` uses `AGENT_BUS_ORCA_BIN`, `wakeup.json`'s recorded `cliCommand`, `ORCA_CLI_COMMAND`, `orca-dev` (when `ORCA_DEV_REPO_ROOT` is set), `/Applications/Orca.app/Contents/Resources/bin/orca` on macOS, or `orca-ide` on Linux/WSL2 (never bare `orca` on Linux, to avoid the GNOME screen reader).
+3. **Orca-native listing and paired servers**: inside Orca (or with `--orca`), `agent-bus list` merges local and paired Orca sessions (from `hostScope.omittedHostSelectors`, such as `--environment wsl`) alongside registered local and SSH peers. You can message Orca sessions directly with `--to orca_session_id:<id>[@env]` or `--to term_<handle>[@env]` even without SSH `hosts.json`, or force Orca delivery to a registered peer with `--transport orca`.
+4. **Opting out**: set `AGENT_BUS_DISABLE_ORCA=1` (or pass `--no-orca` to `list` / `--transport native` to `send`) to bypass Orca CLI calls completely.

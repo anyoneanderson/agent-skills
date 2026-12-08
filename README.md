@@ -26,7 +26,7 @@ Reusable AI agent skills for specification-driven and autonomous (harness) devel
 | [cmux-delegate](skills/cmux-delegate/) | Delegate a task to another AI agent in a separate cmux pane or workspace |
 | [cmux-second-opinion](skills/cmux-second-opinion/) | Get an independent code or spec review from a different AI agent via cmux |
 | [session-coordination](skills/session-coordination/) | Claude Code and Codex can split development work and consult each other directly. Choose either one to coordinate assignments and serve as your main point of contact. |
-| [agent-bus](skills/agent-bus/) | Daemon-free cross-session and cross-host messaging for Claude Code, Codex CLI, and Antigravity `agy` over local hooks and restricted forced-command SSH |
+| [agent-bus](skills/agent-bus/) | Daemon-free cross-session and cross-host messaging for Claude Code, Codex CLI, and Antigravity `agy` over local hooks, restricted forced-command SSH, and Orca native CLI transport |
 | [agent-delegate](skills/agent-delegate/) | Delegate a task to, or get an adversarial review from, another AI agent CLI (Claude Code, Codex, or Antigravity `agy`) headlessly (no cmux); returns a parseable report.json |
 | [magi](skills/magi/) | Put a question to three independent LLM CLIs from different vendors and return a tallied verdict or a cross-checked research report, with a matrix of who said what |
 | [skill-suggest](skills/skill-suggest/) | Auto-detect project tech stack and suggest optimal skills from skills.sh registry |
