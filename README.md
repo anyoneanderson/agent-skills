@@ -11,7 +11,7 @@ Reusable AI agent skills for specification-driven and autonomous (harness) devel
 | [spec-generator](skills/spec-generator/) | Generate project requirements, design documents, and task lists from conversations or prompts |
 | [spec-writing](skills/spec-writing/) | Write and revise specifications with concrete process descriptions and a shared abstract-verb vocabulary |
 | [handover](skills/handover/) | Create local session handovers and boot future AI agent sessions from verified context |
-| [mcp-convert](skills/mcp-convert/) | Convert Claude Code MCP settings into Codex CLI MCP configuration |
+| [mcp-convert](skills/mcp-convert/) | Convert Claude Code MCP settings into Codex CLI, Antigravity (agy), or Gemini CLI configuration |
 | [spec-inspect](skills/spec-inspect/) | Validate specification quality and detect issues before implementation |
 | [spec-rules-init](skills/spec-rules-init/) | Extract project conventions and generate unified coding-rules.md |
 | [spec-to-issue](skills/spec-to-issue/) | Create structured GitHub Issues from spec documents |
