@@ -1658,3 +1658,146 @@ echo '{"peers":[{"id":"codex-wsl-1","agent":"codex","pid":9999,"cwd":"/home/alic
     sb.cleanup();
   }
 });
+
+test("defers Orca wake while recipient is working, coalesces bursts while done, and wakes immediately after Stop marks idle", async () => {
+  const sb = makeSandbox();
+  const sleeper = spawnSleeper();
+  try {
+    const stateFile = path.join(sb.root, "orca-live-state.txt");
+    const sendsLog = path.join(sb.root, "coalesce-sends.jsonl");
+    fs.writeFileSync(stateFile, "working");
+
+    const fakeOrca = writeFakeOrcaCli(
+      sb.root,
+      `(args) => {
+        const state = fs.readFileSync(${JSON.stringify(stateFile)}, "utf8").trim();
+        if (args[0] === "status") {
+          return { stdout: { ok: true, result: { caller: { orcaSessionId: "orca_session_id:burst-chat-4444", live: true } } } };
+        }
+        if (args[0] === "agent" && args[1] === "show") {
+          return {
+            stdout: {
+              ok: true,
+              result: {
+                orcaSessionId: "burst-chat-4444",
+                kind: "chat",
+                places: [{ orcaSessionId: "burst-chat-4444", kind: "chat", agent: "antigravity", state }],
+              },
+            },
+          };
+        }
+        if (args[0] === "agent" && args[1] === "send") {
+          fs.appendFileSync(${JSON.stringify(sendsLog)}, JSON.stringify(args) + "\\n");
+          return { stdout: { ok: true, result: { accepted: true, requestId: "req-burst" } } };
+        }
+        return { stdout: { ok: true, result: {} } };
+      }`,
+    );
+    const orcaEnv = makeOrcaEnv(sb, fakeOrca, { ORCA_STRUCTURED_SESSION: "1", ORCA_CLI_COMMAND: fakeOrca });
+    const countSends = () =>
+      fs.existsSync(sendsLog) ? fs.readFileSync(sendsLog, "utf8").trim().split("\n").filter(Boolean).length : 0;
+
+    // Register and start an active turn
+    await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "session-start"], {
+      env: orcaEnv,
+      input: JSON.stringify({ conversationId: "agy-burst", cwd: "/tmp/burst" }),
+    });
+    await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "inbox", "PreInvocation"], {
+      env: orcaEnv,
+      input: JSON.stringify({ conversationId: "agy-burst", cwd: "/tmp/burst" }),
+    });
+
+    // 1. While recipient is actively working, 3 messages defer without calling `orca agent send`
+    for (const text of ["Msg W1", "Msg W2", "Msg W3"]) {
+      const r = JSON.parse(
+        (await runBus(["send", "--to", "antigravity-agy-burst", "--message", text], { env: orcaEnv })).stdout,
+      );
+      assert.equal(r.wake.ok, true);
+      assert.equal(r.wake.mode, "orca-working-deferred");
+    }
+    assert.equal(countSends(), 0, "no orca agent send should queue while recipient is mid-turn working");
+
+    // Stop hook claims all 3 deferred messages in one shot and keeps turn active
+    const stopContinue = JSON.parse(
+      (
+        await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "turn-end", "Stop"], {
+          env: orcaEnv,
+          input: JSON.stringify({ conversationId: "agy-burst", cwd: "/tmp/burst" }),
+        })
+      ).stdout,
+    );
+    assert.equal(stopContinue.decision, "continue");
+    assert.match(stopContinue.reason, /Msg W1/);
+    assert.match(stopContinue.reason, /Msg W2/);
+    assert.match(stopContinue.reason, /Msg W3/);
+
+    // Next Stop with empty inbox writes turn-state.json = "idle"
+    const stopIdle = await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "turn-end", "Stop"], {
+      env: orcaEnv,
+      input: JSON.stringify({ conversationId: "agy-burst", cwd: "/tmp/burst" }),
+    });
+    assert.equal(stopIdle.stdout, "");
+
+    // 2. Dekker race guard: even if Orca UI still reports "working" for a moment after Stop wrote "idle",
+    //    a newly arriving message MUST wake via `orca agent send` instead of stranding!
+    const postStopRes = JSON.parse(
+      (await runBus(["send", "--to", "antigravity-agy-burst", "--message", "Post-stop arrival"], { env: orcaEnv })).stdout,
+    );
+    assert.equal(postStopRes.wake.mode, "orca-agent-send");
+    assert.equal(countSends(), 1);
+
+    // 3. Burst coalescing while idle/done: 3 concurrent follow-up messages before hook runs coalesce into 0 extra wakes!
+    fs.writeFileSync(stateFile, "done");
+    const burstResults = await Promise.all(
+      ["Burst B1", "Burst B2", "Burst B3"].map((text) =>
+        runBus(["send", "--to", "antigravity-agy-burst", "--message", text], { env: orcaEnv }).then((o) =>
+          JSON.parse(o.stdout),
+        ),
+      ),
+    );
+    for (const r of burstResults) {
+      assert.equal(r.wake.ok, true);
+      assert.equal(r.wake.mode, "orca-wake-coalesced");
+    }
+    assert.equal(countSends(), 1, "burst while wake is already armed must coalesce to a single orca agent send");
+
+    // Single PreInvocation drains all 4 unread messages together and clears orca-wake.json
+    const wakeDrain = JSON.parse(
+      (
+        await runBus(["hook", "--agent", "antigravity", "--pid", String(sleeper.pid), "inbox", "PreInvocation"], {
+          env: orcaEnv,
+          input: JSON.stringify({ conversationId: "agy-burst", cwd: "/tmp/burst" }),
+        })
+      ).stdout,
+    );
+    assert.match(wakeDrain.injectSteps[0].userMessage, /Post-stop arrival/);
+    assert.match(wakeDrain.injectSteps[0].userMessage, /Burst B1/);
+    assert.match(wakeDrain.injectSteps[0].userMessage, /Burst B2/);
+    assert.match(wakeDrain.injectSteps[0].userMessage, /Burst B3/);
+
+    // 4. TTL expiry re-arms a fresh wake if an earlier wake was never consumed (e.g. dismissed in UI)
+    const shortTtlEnv = { ...orcaEnv, AGENT_BUS_ORCA_WAKE_TTL_MS: "60" };
+    await runBus(["send", "--to", "antigravity-agy-burst", "--message", "First idle msg"], { env: shortTtlEnv });
+    assert.equal(countSends(), 2);
+    await new Promise((r) => setTimeout(r, 90));
+    const afterTtl = JSON.parse(
+      (await runBus(["send", "--to", "antigravity-agy-burst", "--message", "After TTL"], { env: shortTtlEnv })).stdout,
+    );
+    assert.equal(afterTtl.wake.mode, "orca-agent-send");
+    assert.equal(countSends(), 3);
+
+    // 5. Explicit --force-wake bypasses coalescing
+    const forced = JSON.parse(
+      (
+        await runBus(["send", "--to", "antigravity-agy-burst", "--force-wake", "--message", "Force wake now"], {
+          env: orcaEnv,
+        })
+      ).stdout,
+    );
+    assert.equal(forced.wake.mode, "orca-agent-send");
+    assert.equal(countSends(), 4);
+  } finally {
+    sleeper.kill("SIGKILL");
+    sb.cleanup();
+  }
+});

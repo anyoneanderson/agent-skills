@@ -12,6 +12,8 @@
         ├── peer.json                 # `list` が返す公開セッション情報（公開 `orca` ID を含む）
         ├── wakeup.json               # ローカル専用の秘密情報・パス（Claude ソケット/トークン、Orca CLI パス）
         ├── listener.json             # Orca 外の Antigravity CLI 向け `watch` の稼働 PID
+        ├── orca-wake.json            # Orca 着信合図の合流スロット（フック回収前に削除、既定 TTL 60秒）
+        ├── turn-state.json           # フックが記録するターン状態（`active` / `idle`、実行中スキップ判定用）
         ├── inbox/
         │   └── m-<ts36>-<hex8>.json  # 未読メッセージ
         ├── claiming/                 # フックごとの原子的ステージング領域
@@ -47,7 +49,7 @@ v2 のページネーションカーソルが不透明な base64 文字列かど
 - `sender_check="ssh-host-key"`：受信側の `ssh-endpoint.sh --from-host <alias>` がリモート OS アカウントの通信鍵を認証して `<from.host>` を確定させたことを示します（同一リモート OS アカウント内のどのセッションが送ったかまでは証明しません）。
 - `sender_check="orca-paired"`：ペアリング済み Orca ランタイム（`--environment` / `--on`）経由で直接配送されたメッセージであることを示します。
 - `sender_check="unverified"`：ローカル PID 照合も `--from-host` / ペアリング済み Orca による属性付与も行われていない状態です。
-- **通常プロンプト・ソケット・Orca 起動の競合防止**：`deliverLocal` は最初に `seen/<msgId>.json` を確認し、既読済みの再送はどのトランスポートも呼ばずに `already-seen` で終えます。既定（`--transport auto`）では既存の直接復帰（Claude ソケット、`codex queue`）を先に試し、成功時は直接 `archive/` へ記録します。Orca 構造化チャット・Orca ターミナルへの起動（`watch` なしの Antigravity、Claude ソケット失敗・未確認や `codex queue` 失敗時のフォールバック、または `--transport orca` 指定時）では、`inbox/` に保存して `seen/` と照合したうえで、`[agent-bus-id:...]` や本文を含まない短い着信合図（`[agent-bus-wake]`）だけを `orca agent send`（チャット）または `orca orchestration send`（ターミナル）で送ります。受信側ターンが開始すると `PreInvocation` / `UserPromptSubmit` フックが `claiming/` へ原子的に退避し、`<agent-bus-message>` を1回だけ注入して `seen/` と `archive/` へ記録するため、通常入力や遅延到着したソケット入力と競合しても二重注入されません。
+- **通常プロンプト・ソケット・Orca 起動の競合防止とキュー滞留抑止**：`deliverLocal` は最初に `seen/<msgId>.json` を確認し、既読済みの再送はどのトランスポートも呼ばずに `already-seen` で終えます。既定（`--transport auto`）では既存の直接復帰（Claude ソケット、`codex queue`）を先に試し、成功時は直接 `archive/` へ記録します。Orca 構造化チャット・Orca ターミナルへの起動では、`inbox/` に保存して `seen/` と照合したうえで、2 段のガードで Orca の入力キュー滞留を防ぎます。(1) 未消費の合図スロット（`orca-wake.json`、既定 TTL 60 秒、`AGENT_BUS_ORCA_WAKE_TTL_MS` で調整可）がすでに立っていれば追加の `orca agent send` を打たず `orca-wake-coalesced` に合流します。(2) 対象チャットが実行中（`orca agent show` が `state: "working"` かつ `turn-state.json` が `"idle"` ではない）なら、`orca-working-deferred` として合図送信を省略し、進行中ターンの `PreInvocation` または `Stop` フックで回収させます（`Stop` フックは `"idle"` 書き込み直後に `inbox/` を再確認するため、ターン終了際の取りこぼしも起きません）。上記以外の待機中チャットには短い着信合図（`[agent-bus-wake]`）を 1 回だけ送り、受信側フックが `orca-wake.json` を削除してから `claiming/` へ退避して `<agent-bus-message>` を 1 回だけ注入します。
 - **Orca 直接トランスポート（`--to orca_session_id:<id>[@env]` / `term_<handle>[@env]`）**：ローカルに登録済みピアが一致するチャットは `deliverLocal(..., { transport: "orca" })` を通して `inbox/`・フック注入の仕組みを維持します。未登録の Orca セッション、ペアリング先ホスト、またはターミナル宛てには `<agent-bus-message>` エンベロープを `orca agent send`（ターミナル・32 KiB 超の本文・`--orca-method orchestration` 指定時は `orca orchestration send --body-file -`）で直接送ります。
 
 ## 4. CLI 別のフック出力と即時復帰方式

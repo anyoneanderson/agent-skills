@@ -34,6 +34,7 @@ const SHELL_OR_WRAPPER_RE = /(?:^|\/)(?:sh|zsh|bash|dash|node|agy-hook-runner(?:
 const MAX_WIRE_BYTES = 512 * 1024;
 const MAX_RECORD_BYTES = MAX_WIRE_BYTES + 4096;
 const ORCA_MAX_DIRECT_TEXT_BYTES = 32 * 1024;
+const DEFAULT_ORCA_WAKE_TTL_MS = 60 * 1000;
 const ARCHIVE_LIMIT = 100;
 const SEEN_LIMIT = 200;
 
@@ -576,9 +577,94 @@ function removeDeadPeerFiles(dir) {
     fs.rmSync(path.join(dir, "peer.json"), { force: true });
     fs.rmSync(path.join(dir, "wakeup.json"), { force: true });
     fs.rmSync(path.join(dir, "listener.json"), { force: true });
+    fs.rmSync(path.join(dir, "orca-wake.json"), { force: true });
+    fs.rmSync(path.join(dir, "turn-state.json"), { force: true });
   } catch {
     // Ignore concurrent cleanup races.
   }
+}
+
+function orcaWakeTtlMs() {
+  const raw = Number(process.env.AGENT_BUS_ORCA_WAKE_TTL_MS);
+  if (Number.isFinite(raw) && raw >= 0) return raw;
+  return DEFAULT_ORCA_WAKE_TTL_MS;
+}
+
+function isFreshOrcaWake(record, nowMs = Date.now()) {
+  const ttl = orcaWakeTtlMs();
+  if (!record || ttl <= 0) return false;
+  const armedAt = Number(record.armedAtMs);
+  return Number.isFinite(armedAt) && nowMs - armedAt < ttl;
+}
+
+function clearOrcaWakeState(dir) {
+  try {
+    fs.rmSync(path.join(dir, "orca-wake.json"), { force: true });
+  } catch {
+    // Ignore concurrent cleanup races.
+  }
+}
+
+function tryClaimOrcaWakeSlot(dir, msgId) {
+  const ttl = orcaWakeTtlMs();
+  if (ttl <= 0) return { claimed: true, token: null };
+  const wakeFile = path.join(ensureDir(dir), "orca-wake.json");
+  const token = `${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+  const payload = `${JSON.stringify({ token, msgId, pid: process.pid, armedAtMs: Date.now(), armedAt: new Date().toISOString() }, null, 2)}\n`;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      fs.writeFileSync(wakeFile, payload, { flag: "wx", mode: 0o600 });
+      try {
+        fs.chmodSync(wakeFile, 0o600);
+      } catch {
+        // Ignore chmod errors on non-POSIX filesystems.
+      }
+      return { claimed: true, token };
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      const existing = readJson(wakeFile);
+      if (isFreshOrcaWake(existing)) {
+        return { claimed: false, existing };
+      }
+      try {
+        fs.rmSync(wakeFile, { force: true });
+      } catch {
+        // Retry once after best-effort stale lock removal.
+      }
+    }
+  }
+  return { claimed: false, existing: readJson(wakeFile) };
+}
+
+function updateOrcaWakeSlot(dir, token, extra) {
+  if (!token) return;
+  const wakeFile = path.join(dir, "orca-wake.json");
+  const existing = readJson(wakeFile);
+  if (existing?.token !== token) return;
+  writeJsonAtomic(wakeFile, { ...existing, ...extra, updatedAt: new Date().toISOString() });
+}
+
+function releaseOrcaWakeSlot(dir, token) {
+  if (!token) return;
+  const wakeFile = path.join(dir, "orca-wake.json");
+  const existing = readJson(wakeFile);
+  if (existing?.token === token) {
+    clearOrcaWakeState(dir);
+  }
+}
+
+function readTurnState(dir) {
+  return readJson(path.join(dir, "turn-state.json"));
+}
+
+function writeTurnState(dir, state) {
+  writeJsonAtomic(path.join(ensureDir(dir), "turn-state.json"), {
+    state,
+    pid: process.pid,
+    updatedAtMs: Date.now(),
+    updatedAt: new Date().toISOString(),
+  });
 }
 
 function buildPublicOrcaRecord(orca) {
@@ -1105,7 +1191,7 @@ async function verifyPeerProcessIdentity(dir, peer) {
       environment: peer.orca.environment,
     });
     if (orcaCheck.state === "live") {
-      return { ok: true, pidAlive: false, orcaLive: true };
+      return { ok: true, pidAlive: false, orcaLive: true, orcaPlaces: orcaCheck.places };
     }
     if (orcaCheck.state === "error") {
       return { ok: false, reason: "orca-session-unverifiable" };
@@ -1179,8 +1265,8 @@ function storeFallbackOrArchiveIfSeen(dir, msg) {
 function buildOrcaWakeNudge(targetPeerId, msg) {
   const sender = msg.from?.host ? `${msg.from.id}@${msg.from.host}` : msg.from?.id || "unknown";
   // Deliberately omit `[agent-bus-id:...]` and the message body so the recipient's inbox hook
-  // injects the full `<agent-bus-message>` envelope exactly once without double-injection.
-  return `[agent-bus-wake] New agent-bus message from ${sender} (id=${msg.id}). Read the injected <agent-bus-message> context; if none was injected, it was already processed in an earlier turn (check with: agent-bus read --peer ${targetPeerId} --id ${msg.id}).`;
+  // injects the full `<agent-bus-message>` envelope(s) once without double-injection.
+  return `[agent-bus-wake] New agent-bus message(s) arrived in your inbox (latest from ${sender}, id=${msg.id}). Read the injected <agent-bus-message> context; if none was injected, it was already processed in an earlier turn (check with: agent-bus read --peer ${targetPeerId} --unread).`;
 }
 
 async function wakeOrcaAgentSend({ orcaSessionId, text, cliCommand, environment }) {
@@ -1239,42 +1325,129 @@ async function wakeOrcaOrchestrationSend({ to, subject, body, cliCommand, onServ
   };
 }
 
-async function tryWakeRegisteredPeerViaOrca(targetPeerId, peer, wakeup, msg, { fallbackFrom, orcaMethod = "auto" } = {}) {
+async function tryWakeRegisteredPeerViaOrca(
+  targetPeerId,
+  peer,
+  wakeup,
+  msg,
+  { fallbackFrom, orcaMethod = "auto", check = null, forceWake = false } = {},
+) {
   const orcaInfo = wakeup?.orca || peer?.orca;
   if (!orcaInfo || isOrcaDisabled()) return null;
-  const nudge = buildOrcaWakeNudge(targetPeerId, msg);
+  const dir = peerDir(targetPeerId);
   const cliCommand = wakeup?.orca?.cliCommand;
   const environment = orcaInfo.environment;
 
+  // Fast-path coalescing: if a wake nudge was already sent and the recipient's hook has not yet
+  // cleared `orca-wake.json` (and TTL has not expired), skip queueing another Orca prompt.
+  if (!forceWake) {
+    const existingWake = readJson(path.join(dir, "orca-wake.json"));
+    if (isFreshOrcaWake(existingWake)) {
+      return {
+        ok: true,
+        mode: "orca-wake-coalesced",
+        ...(orcaInfo.sessionId ? { orcaSessionId: orcaInfo.sessionId } : {}),
+        ...(orcaInfo.terminalHandle ? { to: orcaInfo.terminalHandle } : {}),
+        ...(environment ? { environment } : {}),
+        ...(fallbackFrom ? { fallbackFrom } : {}),
+      };
+    }
+  }
+
+  // When an Orca structured chat is actively mid-turn (`state === "working"`) and its Stop hook
+  // has not marked `turn-state.json` as `"idle"`, defer `orca agent send` because the already-queued
+  // `inbox/` file will be injected by the current turn's next `PreInvocation` or `Stop` hook without
+  // stacking duplicate `[agent-bus-wake]` prompts in Orca's chat input queue.
+  if (!forceWake && orcaInfo.kind === "chat" && orcaInfo.sessionId && check?.pidAlive) {
+    const turnState = readTurnState(dir);
+    if (turnState?.state !== "idle") {
+      let places = Array.isArray(check?.orcaPlaces) ? check.orcaPlaces : null;
+      if (!places) {
+        const liveCheck = await checkOrcaSessionLive({
+          orcaSessionId: orcaInfo.sessionId,
+          preferredBin: cliCommand,
+          environment,
+          timeoutMs: 2500,
+        });
+        if (liveCheck.state === "live") {
+          places = liveCheck.places;
+        }
+      }
+      if (Array.isArray(places) && places.some((p) => p?.state === "working")) {
+        return {
+          ok: true,
+          mode: "orca-working-deferred",
+          orcaSessionId: orcaInfo.sessionId,
+          ...(environment ? { environment } : {}),
+          ...(fallbackFrom ? { fallbackFrom } : {}),
+        };
+      }
+    }
+  }
+
+  let claimToken = null;
+  if (!forceWake) {
+    const claim = tryClaimOrcaWakeSlot(dir, msg.id);
+    if (!claim.claimed) {
+      return {
+        ok: true,
+        mode: "orca-wake-coalesced",
+        ...(orcaInfo.sessionId ? { orcaSessionId: orcaInfo.sessionId } : {}),
+        ...(orcaInfo.terminalHandle ? { to: orcaInfo.terminalHandle } : {}),
+        ...(environment ? { environment } : {}),
+        ...(fallbackFrom ? { fallbackFrom } : {}),
+      };
+    }
+    claimToken = claim.token;
+  }
+
+  const nudge = buildOrcaWakeNudge(targetPeerId, msg);
   let wake = null;
-  if (orcaInfo.kind === "chat" && orcaInfo.sessionId) {
-    if (orcaMethod === "orchestration") {
+  try {
+    if (orcaInfo.kind === "chat" && orcaInfo.sessionId) {
+      if (orcaMethod === "orchestration") {
+        wake = await wakeOrcaOrchestrationSend({
+          to: orcaInfo.sessionId,
+          subject: "agent-bus wake",
+          body: nudge,
+          cliCommand,
+          onServer: environment,
+        });
+      } else {
+        wake = await wakeOrcaAgentSend({
+          orcaSessionId: orcaInfo.sessionId,
+          text: nudge,
+          cliCommand,
+          environment,
+        });
+      }
+    } else if (orcaInfo.kind === "terminal" && orcaInfo.terminalHandle) {
       wake = await wakeOrcaOrchestrationSend({
-        to: orcaInfo.sessionId,
+        to: orcaInfo.terminalHandle,
         subject: "agent-bus wake",
         body: nudge,
         cliCommand,
         onServer: environment,
       });
-    } else {
-      wake = await wakeOrcaAgentSend({
-        orcaSessionId: orcaInfo.sessionId,
-        text: nudge,
-        cliCommand,
-        environment,
-      });
     }
-  } else if (orcaInfo.kind === "terminal" && orcaInfo.terminalHandle) {
-    wake = await wakeOrcaOrchestrationSend({
-      to: orcaInfo.terminalHandle,
-      subject: "agent-bus wake",
-      body: nudge,
-      cliCommand,
-      onServer: environment,
-    });
+  } catch (err) {
+    releaseOrcaWakeSlot(dir, claimToken);
+    throw err;
   }
 
-  if (!wake) return null;
+  if (!wake) {
+    releaseOrcaWakeSlot(dir, claimToken);
+    return null;
+  }
+  if (wake.ok) {
+    updateOrcaWakeSlot(dir, claimToken, {
+      mode: wake.mode,
+      ...(wake.requestId ? { requestId: wake.requestId } : {}),
+      ...(wake.messageId ? { messageId: wake.messageId } : {}),
+    });
+  } else {
+    releaseOrcaWakeSlot(dir, claimToken);
+  }
   return fallbackFrom ? { ...wake, fallbackFrom } : wake;
 }
 
@@ -1289,7 +1462,7 @@ async function tryWakeRegisteredPeerViaOrca(targetPeerId, peer, wakeup, msg, { f
  *   write the message to `inbox/` (reconciling `seen/<msgId>.json`) and send a short wake nudge
  *   via `orca agent send` / `orca orchestration send` so the recipient's hook injects `<agent-bus-message>` once.
  */
-async function deliverLocal(targetPeerId, msg, { transport = "auto", orcaMethod = "auto" } = {}) {
+async function deliverLocal(targetPeerId, msg, { transport = "auto", orcaMethod = "auto", forceWake = false } = {}) {
   if (!SEND_TRANSPORTS.has(transport)) {
     throw new Error(`deliverLocal: unsupported transport "${transport}"`);
   }
@@ -1341,7 +1514,7 @@ async function deliverLocal(targetPeerId, msg, { transport = "auto", orcaMethod 
     if (!queued) {
       return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: { ok: true, mode: "already-seen" } };
     }
-    const orcaWake = await tryWakeRegisteredPeerViaOrca(targetPeerId, peer, wakeup, msg, { orcaMethod });
+    const orcaWake = await tryWakeRegisteredPeerViaOrca(targetPeerId, peer, wakeup, msg, { orcaMethod, check, forceWake });
     return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: orcaWake };
   }
 
@@ -1371,6 +1544,8 @@ async function deliverLocal(targetPeerId, msg, { transport = "auto", orcaMethod 
           const orcaWake = await tryWakeRegisteredPeerViaOrca(targetPeerId, peer, wakeup, msg, {
             fallbackFrom: wake.mode,
             orcaMethod,
+            check,
+            forceWake,
           });
           return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: orcaWake };
         }
@@ -1384,6 +1559,8 @@ async function deliverLocal(targetPeerId, msg, { transport = "auto", orcaMethod 
         const orcaWake = await tryWakeRegisteredPeerViaOrca(targetPeerId, peer, wakeup, msg, {
           fallbackFrom: wake.mode,
           orcaMethod,
+          check,
+          forceWake,
         });
         return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: orcaWake };
       }
@@ -1394,7 +1571,7 @@ async function deliverLocal(targetPeerId, msg, { transport = "auto", orcaMethod 
       return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: { ok: true, mode: "already-seen" } };
     }
     if (transport === "auto" && hasOrca) {
-      const orcaWake = await tryWakeRegisteredPeerViaOrca(targetPeerId, peer, wakeup, msg, { orcaMethod });
+      const orcaWake = await tryWakeRegisteredPeerViaOrca(targetPeerId, peer, wakeup, msg, { orcaMethod, check, forceWake });
       return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: orcaWake };
     }
     return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: { ok: true, mode: "inbox-queued" } };
@@ -1413,6 +1590,8 @@ async function deliverLocal(targetPeerId, msg, { transport = "auto", orcaMethod 
         const orcaWake = await tryWakeRegisteredPeerViaOrca(targetPeerId, peer, wakeup, msg, {
           fallbackFrom: wake.mode,
           orcaMethod,
+          check,
+          forceWake,
         });
         return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: orcaWake };
       }
@@ -1423,7 +1602,7 @@ async function deliverLocal(targetPeerId, msg, { transport = "auto", orcaMethod 
       return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: { ok: true, mode: "already-seen" } };
     }
     if (transport === "auto" && hasOrca) {
-      const orcaWake = await tryWakeRegisteredPeerViaOrca(targetPeerId, peer, wakeup, msg, { orcaMethod });
+      const orcaWake = await tryWakeRegisteredPeerViaOrca(targetPeerId, peer, wakeup, msg, { orcaMethod, check, forceWake });
       return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: orcaWake };
     }
     return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: { ok: true, mode: "inbox-queued" } };
@@ -1441,7 +1620,7 @@ async function deliverLocal(targetPeerId, msg, { transport = "auto", orcaMethod 
       return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: { ok: true, mode: "agy-watcher-armed" } };
     }
     if (transport === "auto" && hasOrca) {
-      const orcaWake = await tryWakeRegisteredPeerViaOrca(targetPeerId, peer, wakeup, msg, { orcaMethod });
+      const orcaWake = await tryWakeRegisteredPeerViaOrca(targetPeerId, peer, wakeup, msg, { orcaMethod, check, forceWake });
       return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: orcaWake };
     }
     return { ok: true, id: msg.id, to: targetPeerId, host: localHostName(), wake: { ok: true, mode: "agy-inbox-queued" } };
@@ -1733,17 +1912,42 @@ async function handleHook(flags, positional) {
 
   if (action === "session-start") return;
 
+  const pDir = peerDir(peer.id);
   const seenMarkers = new Set();
   for (const match of raw.matchAll(MARKER_RE)) {
     seenMarkers.add(match[1]);
   }
 
-  const { messages, finalize, rollback } = stageUnreadMessages(peer.id, seenMarkers);
-  if (messages.length === 0) {
-    finalize();
-    return;
+  // Clear pending Orca wake state BEFORE reading `inbox/` (store-before-load barrier):
+  // any message written before this unlink is guaranteed to be seen by `stageUnreadMessages`,
+  // and any message written after this unlink sees no `orca-wake.json` and sends a fresh wake.
+  if (action === "inbox") {
+    writeTurnState(pDir, "active");
+  }
+  clearOrcaWakeState(pDir);
+
+  let stagedBatch = stageUnreadMessages(peer.id, seenMarkers);
+  if (stagedBatch.messages.length === 0) {
+    stagedBatch.finalize();
+    if (action === "turn-end") {
+      // Dekker barrier for `orca-working-deferred`: write `"idle"` BEFORE one final `inbox/` check.
+      // Any sender writing `inbox/` before `"idle"` is caught here; any sender reading after `"idle"`
+      // sees `turnState.state === "idle"` and triggers `orca agent send`.
+      writeTurnState(pDir, "idle");
+      stagedBatch = stageUnreadMessages(peer.id, seenMarkers);
+      if (stagedBatch.messages.length === 0) {
+        stagedBatch.finalize();
+        return;
+      }
+      writeTurnState(pDir, "active");
+    } else {
+      return;
+    }
+  } else if (action === "turn-end") {
+    writeTurnState(pDir, "active");
   }
 
+  const { messages, finalize, rollback } = stagedBatch;
   const formatted = messages.map((m) => formatEnvelope(m)).join("\n\n");
   try {
     let outLine = "";
@@ -1922,7 +2126,11 @@ async function handleSend(flags) {
   }
 
   if (target.host === localHostName()) {
-    const res = await deliverLocal(target.peerId, msg, { transport, orcaMethod });
+    const res = await deliverLocal(target.peerId, msg, {
+      transport,
+      orcaMethod,
+      forceWake: Boolean(flags["force-wake"]),
+    });
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     return;
   }

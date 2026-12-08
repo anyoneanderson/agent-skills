@@ -64,6 +64,8 @@ Before sending a message to another session:
    - `wake.mode: "claude-socket"` — written directly to Claude Code's Unix messaging socket.
    - `wake.mode: "codex-queue"` — queued onto the target Codex thread via `codex queue`.
    - `wake.mode: "orca-agent-send"` — saved in `inbox/` (for registered peers) and woken via `orca agent send`, or delivered directly to an Orca chat session (`orca_session_id:<id>`).
+   - `wake.mode: "orca-working-deferred"` — saved in `inbox/` while the target Orca chat is actively mid-turn (`state: "working"`); skipped queuing a redundant wake nudge because the turn's next `PreInvocation` or `Stop` hook will pick up `inbox/` automatically.
+   - `wake.mode: "orca-wake-coalesced"` — saved in `inbox/` while a pending wake nudge (`orca-wake.json`) is already armed; coalesced into the single pending wakeup to avoid stacking prompts in Orca's chat queue (use `--force-wake` to override).
    - `wake.mode: "orca-orchestration-send"` — woken/delivered via `orca orchestration send` (Orca terminal handles `term_...`, large direct Orca payloads > 32 KiB, or `--orca-method orchestration`).
    - `wake.mode: "agy-watcher-armed"` — recipient Antigravity watcher was armed and woke immediately.
    - `wake.mode: "already-seen"` — message ID was already delivered and recorded in `seen/`; archived without triggering a duplicate wakeup.
