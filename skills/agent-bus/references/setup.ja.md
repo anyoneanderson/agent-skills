@@ -111,3 +111,12 @@ ssh linux-box-bus "uname -a"
 # status でリモートが reachable と表示されること
 node ~/.agents/skills/agent-bus/references/scripts/agent-bus.mjs status
 ```
+
+## 4. Orca 環境での利用（構造化チャット・ターミナル・ペアリング先サーバー）
+
+Orca 上でセッションを起動している場合、追加の常駐設定は不要です。
+
+1. **Orca 構造化チャット（`ORCA_STRUCTURED_SESSION=1`）では `watch` を張らない**：そのままターンを終えて Orca 上の `state: "done"`（入力受付可）で待機できます。別セッション（同一ホストおよび SSH 経由のリモートホスト）が `agent-bus send` を実行すると、`inbox/` へ保存したうえで `orca agent send` に短い着信合図を送り、再開したターンのフックから `<agent-bus-message>` が1回だけ注入されます。
+2. **Orca CLI の解決順**：`AGENT_BUS_ORCA_BIN` → `wakeup.json` に記録された `cliCommand` → `ORCA_CLI_COMMAND` → `orca-dev`（`ORCA_DEV_REPO_ROOT` 設定時）→ macOS の `/Applications/Orca.app/Contents/Resources/bin/orca`、Linux / WSL2 では `orca-ide` を使います（Linux では GNOME スクリーンリーダーとの衝突を避けるため、素の `orca` は呼びません）。
+3. **Orca 自体の機能による一覧・ペアリング先送信**：Orca 環境内（または `--orca` 指定時）では、`agent-bus list` がローカルおよびペアリング済み Orca 環境（例: `--environment wsl`）のセッションを自動で統合します。SSH の `hosts.json` がないペアリング先にも `--to orca_session_id:<id>@<env>` や `--to term_<handle>@<env>` で直接送信でき、登録済みピアに対しても `--transport orca` で Orca 経由の起動を明示できます。
+4. **Orca 連携を無効化したい場合**：環境変数 `AGENT_BUS_DISABLE_ORCA=1` を設定するか、`list --no-orca` / `send --transport native` を指定すると、Orca CLI を一切呼ばずに従来どおり動作します。

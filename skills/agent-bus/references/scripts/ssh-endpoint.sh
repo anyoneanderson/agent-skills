@@ -4,7 +4,7 @@
 #   from="100.64.0.0/10",command="/path/to/ssh-endpoint.sh --from-host <alias>",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty <pubkey>
 set -eu
 
-export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:/Applications/Orca.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 FROM_HOST=""
 while [ "$#" -gt 0 ]; do
