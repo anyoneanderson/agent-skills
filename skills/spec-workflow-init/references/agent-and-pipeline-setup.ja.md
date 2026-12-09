@@ -12,7 +12,7 @@ Round 7がClaudeを含む場合、入力言語に対応する`references/agents/
 
 Round 7がCodexを含む場合、対応する`references/agents/codex/workflow-*` TOML templateを読み、`developer_instructions`内の同じplaceholderを置換する。`model`と`model_reasoning_effort`は設定しない。
 
-`.codex/agents/`を作り、`workflow-implementer.toml`、`workflow-reviewer.toml`、`workflow-tester.toml`、`workflow-planner.toml`、`workflow-evaluator.toml`を書く。`--force`指定時を除き、上書き前に確認する。`.codex/config.toml`を作成またはmergeし、無関係な設定を保ったまま`[agents] max_threads = 3`、`max_depth = 1`、`[features] multi_agent = true`を設定する。custom agentは`.codex/agents/*.toml`から見つかるため、`[agents.<name>] config_file`は追加しない。
+`.codex/agents/`を作り、`workflow-implementer.toml`、`workflow-reviewer.toml`、`workflow-tester.toml`、`workflow-planner.toml`、`workflow-evaluator.toml`を書く。`--force`指定時を除き、上書き前に確認する。`.codex/config.toml`を作成またはmergeし、無関係な設定を保ったまま`[agents] max_threads = 3`、`max_depth = 1`のみを設定する（現行のCodex CLIではmulti-agentが標準有効であり、冗長または警告対象となるため`[features] multi_agent = true`は書き出さない）。custom agentは`.codex/agents/*.toml`から見つかるため、`[agents.<name>] config_file`は追加しない。
 
 ## Step 6c：Pipeline config
 
