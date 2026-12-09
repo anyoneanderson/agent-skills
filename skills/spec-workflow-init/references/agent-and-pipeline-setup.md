@@ -19,9 +19,11 @@ When Round 7 includes Codex, read the matching `references/agents/codex/workflow
 Create `.codex/agents/` and write `workflow-implementer.toml`,
 `workflow-reviewer.toml`, `workflow-tester.toml`, `workflow-planner.toml`, and
 `workflow-evaluator.toml`. Ask before overwriting unless `--force` was supplied.
-Create or merge `.codex/config.toml` with `[agents] max_threads = 3`,
-`max_depth = 1`, and `[features] multi_agent = true`, preserving all unrelated
-settings. Do not add `[agents.<name>] config_file` entries because custom agents
+Create or merge `.codex/config.toml` with `[agents] max_threads = 3` and
+`max_depth = 1`, preserving all unrelated settings. Do not write
+`[features] multi_agent = true` (multi-agent is enabled by default in current
+Codex CLI releases and setting the legacy flag is redundant or triggers a
+warning). Do not add `[agents.<name>] config_file` entries because custom agents
 are discovered from `.codex/agents/*.toml`.
 
 ## Step 6c: Pipeline Config
