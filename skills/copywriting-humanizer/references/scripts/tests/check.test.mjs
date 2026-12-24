@@ -304,3 +304,127 @@ test('flags duplicate-metric-lead above bullet and definition metric lists in th
     '- 年間審査：970件',
   ].join('\n')), []);
 });
+
+test('flags gratuitous zero-padded 01/02/03 numbering on non-procedural unordered lists and sibling subheadings', () => {
+  const hits = check([
+    '# Company',
+    '## 専門分野',
+    '- 01 CTO・技術顧問',
+    '- 02 AI駆動開発の設計と導入',
+    '- 03 プロダクト再設計',
+    '## Investment',
+    '* **01** シード期の技術投資',
+    '* **02** 共同創業型ハンズオン',
+    '* **03** 技術デューデリジェンス',
+    '## Practice',
+    '### 01. CTO・技術顧問',
+    '経営と開発の意思決定を支援します。',
+    '### 02. AI駆動開発',
+    '設計から運用まで伴走します。',
+    '### 03. 技術DD',
+    '投資判断の技術評価を担います。',
+  ].join('\n'));
+  assert.deepEqual(
+    hits.filter(h => h.rule === 'gratuitous-index-numbering').map(h => [h.line, h.related]),
+    [
+      [3, 2],
+      [7, 6],
+      [11, 10],
+    ],
+  );
+});
+
+test('exempts procedural step sections, ordered Markdown lists, dates/times and fenced blocks from gratuitous-index-numbering', () => {
+  assert.deepEqual(check([
+    '# Service',
+    '## 導入の流れ',
+    '### 01 ヒアリング',
+    '現状の課題を確認します。',
+    '### 02 試作と検証',
+    '実画面で確かめます。',
+    '### 03 本番移行',
+    '運用チームへ引き継ぎます。',
+    '## How It Works',
+    '- 01 Share your repository',
+    '- 02 Review the audit plan',
+    '- 03 Ship the fixes',
+    '## ご利用手順',
+    '1. フォームから申し込む',
+    '2. 日程を確定する',
+    '3. 当日オンラインで相談する',
+    '## 専門分野',
+    '1. CTO・技術顧問',
+    '2. AI駆動開発',
+    '3. 技術DD',
+    '## 更新履歴',
+    '- 01月 会社設立',
+    '- 02月 サービス公開',
+    '- 03月 導入10社突破',
+    '## 受付時間',
+    '- 09:00 午前の部',
+    '- 01:00 午後の部',
+    '- 05:00 夕方の部',
+    '```md',
+    '## 専門分野',
+    '- 01 CTO・技術顧問',
+    '- 02 AI駆動開発',
+    '- 03 技術DD',
+    '```',
+  ].join('\n')), []);
+});
+
+test('flags an opening # (h1) in-page #anchor table of contents while sparing hero CTAs, external links, later chapters and fences', () => {
+  const hits = check([
+    '# Company',
+    '- [Overview](#overview)',
+    '- [Career](#career)',
+    '- [Practice](#practice)',
+    '## Overview',
+    '技術と経営の意思決定を支援します。',
+    '# Investment',
+    '[Focus](#focus) / [Criteria](#criteria) / [Contact](#contact)',
+    '## Focus',
+    'シード期の技術チームに投資します。',
+  ].join('\n'));
+  assert.deepEqual(
+    hits.filter(h => h.rule === 'opening-anchor-toc').map(h => [h.line, h.related]),
+    [
+      [2, 1],
+      [8, 7],
+    ],
+  );
+
+  const combined = check([
+    '# 会社情報',
+    '- [01 会社概要](#overview)',
+    '- [02 代表経歴](#career)',
+    '- [03 専門分野](#practice)',
+    '## 会社概要',
+    '東京都渋谷区',
+  ].join('\n'));
+  assert.deepEqual(
+    combined.map(h => [h.rule, h.line, h.related]),
+    [
+      ['opening-anchor-toc', 2, 1],
+      ['gratuitous-index-numbering', 2, 1],
+    ],
+  );
+
+  assert.deepEqual(check([
+    '# Company',
+    '経営と開発の意思決定を支援します。',
+    '[お問い合わせ](#contact)',
+    '[料金を見る](#pricing)',
+    '[GitHub](https://github.com/example)',
+    '## Practice',
+    '- [CTO・技術顧問](#advisory)',
+    '- [AI駆動開発](#ai-dev)',
+    '- [技術DD](#tech-dd)',
+    '```md',
+    '# Ignored',
+    '- [A](#a)',
+    '- [B](#b)',
+    '- [C](#c)',
+    '```',
+  ].join('\n')), []);
+});

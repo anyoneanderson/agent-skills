@@ -22,6 +22,9 @@ automatically append a translation or subtitle. Resume plain Japanese for
 prose and items from #2; on brand, corporate and studio pages, Navigation
 heading labels (`##`) may use standalone 1–2 word English (`Service`, `Works`,
 `Open Source`, `Principal`, `Contact`) with no introductory sentence below.
+Subpages inherit the flagship top page's section-heading language (`Overview`,
+`Career`, `Practice`, `Focus`, `Criteria`, `Contact`) rather than reverting to
+Japanese section headings or adding unrequested cross-page links.
 Keep essential terms understandable to the intended reader.
 
 ## Choose the task and the role
@@ -180,7 +183,9 @@ omissions as production instructions, separate from visible words.
    features share a menu. A minor fact can stay in the body or be left out.
 4. Add body text only to answer a remaining question. A useful restriction, exception,
    example or next step can earn a line. A heading alone can finish a section.
-   Never invent benefits, extra steps or matching items to fill available space.
+   Never invent benefits, extra steps, matching items, decorative `01 / 02 / 03`
+   numbering on unordered items, a first-fold `#anchor` table of contents under
+   `#`, or filler cross-page links to fill available space.
 5. Give a display heading one job. “No body” is a reason to select, never to
    concatenate sentences. For Japanese display type,
    comparisons and steps, use the length guidance in the editorial principles.

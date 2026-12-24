@@ -163,6 +163,17 @@ strings and resume plain Japanese for items and prose from #2 unless instructed
 otherwise (brand, corporate and studio `Navigation heading` labels may use
 standalone 1–2 word English such as `Service`, `Works`, `Open Source`,
 `Principal` or `Contact` with no introductory body line).
+When drafting or revising subpages (`/company`, `/investment`, `/tech-stack`,
+`/cases`), inherit the flagship top page's section-heading language and zero-lead
+discipline: if the top page uses standalone English chapter labels with no
+subtitle `<p>`, use matching standalone English labels on subpages (`Overview`,
+`Career`, `Practice`, `Focus`, `Criteria`, `Contact`) instead of regressing to
+Japanese section headings (`会社概要`, `経歴`, `専門分野`) or inventing filler
+auxiliary cross-links (`開発・技術支援を見る`). Likewise, never insert a
+first-fold `#anchor` table-of-contents directory right under `# ` (`h1`) or
+attach decorative `01 / 02 / 03` prefixes to unordered parallel items; reserve
+sequential numbers for chronological steps, ordered procedures or editioned
+catalog IDs.
 Check any required large line against the scene. If nothing would be lost
 by removing it, write a different line. Return conflicting instructions
 or a scene that undermines the brand to the director before handoff.

@@ -66,6 +66,16 @@ or a marginal benefit added for symmetry. Keep the action, audience, conditions
 and evidence that matter. If a sales pitch shrinks to “How it works” or “Features”,
 bring back the detail that could change the reader's choice.
 
+Do not open a page with an in-page `#anchor` table of contents under `# ` (`h1`);
+start directly with the offer, facts or work. Keep sequential numbers (`01`, `02`,
+`03` or `Step 1`..`Step N`) strictly for chronological sequences, actual ordered
+procedures or editioned catalog IDs — never unordered lists of specialties,
+features, focus areas or criteria. On multi-page sites, subpages inherit the
+flagship top page's chapter-heading language (such as standalone `Overview`,
+`Career`, `Practice`, `Focus`, `Criteria`, `Contact` with no subtitle `<p>` when
+the top page uses `Service`, `Works`, `Open Source`, `Principal`, `Contact`) and
+omit unrequested filler cross-links (`開発・技術支援を見る`).
+
 Compare the reason to choose before and after the edit. Keep the original when
 it works better. A repeated cadence, a question or a pause may carry meaning.
 Neither a warning nor symmetry alone justifies a rewrite.

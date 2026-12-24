@@ -81,8 +81,154 @@ function extractMetrics(text) {
 }
 
 const LIST_BULLET_RE = /^(?:[-*+] |\d+[.)] )/u;
+const UNORDERED_BULLET_RE = /^[-*+]\s+/u;
 const DEF_DD_RE = /^:\s+\S/u;
 const KV_ROW_RE = /^[^。！？!?\n]{1,28}(?:[:：]\s*|\u3000+|\t+)\S/u;
+const PROCEDURAL_HEADING_RE = /手順|流れ|フロー|ステップ|工程|フェーズ|進め方|スケジュール|タイムライン|アジェンダ|ロードマップ|ランキング|順位|\b(?:steps?|process|workflow|phases?|schedule|timeline|agenda|roadmap|how\s+it\s+works|ranking)\b/iu;
+const IN_PAGE_ANCHOR_LINK_RE = /(?<!!)\[[^\]]+\]\(#[^)\s]+\)/gu;
+
+function isProceduralHeading(text) {
+  return PROCEDURAL_HEADING_RE.test(text.normalize('NFKC'));
+}
+
+function extractZeroPaddedIndexPrefix(copy) {
+  const text = copy.normalize('NFKC').trim();
+  if (/^0\d(?:\s*(?:年|月|日|時|分|秒)(?=$|[\s\d年月日号末度頃、,。])|[:/.-]\d)/u.test(text)) {
+    return undefined;
+  }
+  const match = /^(?:[\[(]\s*)?(0[1-9])(?:\s*[\])])?(?:(?:\s+|(?:\.(?!\d)|[):/|・—–-](?!\d))\s*)\S|[.:]?$)/u.exec(text);
+  return match?.[1];
+}
+
+function findGratuitousIndexNumbering(blocks) {
+  const flagged = new Map();
+  const stack = [];
+  const subheadingGroups = new Map();
+  let bulletGroup = { parentNumber: undefined, procedural: false, items: [], prefixes: new Set() };
+  let scopeCounter = 0;
+
+  const flushGroup = (group) => {
+    if (!group.procedural && group.prefixes.size >= 3 && group.items.length > 0) {
+      const first = group.items[0];
+      if (!flagged.has(first.number)) flagged.set(first.number, group.parentNumber);
+    }
+  };
+
+  const activeProcedural = (maxDepth) => {
+    let hasChapterOrDeeper = false;
+    for (let d = 2; d <= maxDepth; d++) {
+      if (stack[d]) {
+        hasChapterOrDeeper = true;
+        if (isProceduralHeading(stack[d].copy)) return true;
+      }
+    }
+    if (!hasChapterOrDeeper && maxDepth >= 1 && stack[1] && isProceduralHeading(stack[1].copy)) {
+      return true;
+    }
+    return false;
+  };
+
+  const nearestParent = (maxDepth) => {
+    for (let d = maxDepth; d >= 1; d--) {
+      if (stack[d]) return stack[d];
+    }
+    return undefined;
+  };
+
+  for (const b of blocks) {
+    if (b.level) {
+      const depth = b.level.length;
+      flushGroup(bulletGroup);
+      for (const [key, group] of subheadingGroups.entries()) {
+        if (group.depth > depth) {
+          flushGroup(group);
+          subheadingGroups.delete(key);
+        }
+      }
+      if (depth >= 3) {
+        const parent = nearestParent(depth - 1);
+        const parentScope = parent ? `${parent.number}:${parent.scopeId}` : 'root';
+        const groupKey = `${parentScope}:${depth}`;
+        let group = subheadingGroups.get(groupKey);
+        if (!group) {
+          group = {
+            depth,
+            parentNumber: parent?.number,
+            procedural: activeProcedural(depth - 1),
+            items: [],
+            prefixes: new Set(),
+          };
+          subheadingGroups.set(groupKey, group);
+        }
+        const prefix = extractZeroPaddedIndexPrefix(b.copy);
+        if (prefix) {
+          group.items.push(b);
+          group.prefixes.add(prefix);
+        }
+      }
+      scopeCounter++;
+      stack[depth] = { ...b, scopeId: scopeCounter };
+      for (let d = depth + 1; d <= 6; d++) stack[d] = undefined;
+      bulletGroup = {
+        parentNumber: b.number,
+        procedural: activeProcedural(depth),
+        items: [],
+        prefixes: new Set(),
+      };
+      continue;
+    }
+
+    if (UNORDERED_BULLET_RE.test(b.raw)) {
+      const prefix = extractZeroPaddedIndexPrefix(b.copy);
+      if (prefix) {
+        bulletGroup.items.push(b);
+        bulletGroup.prefixes.add(prefix);
+      }
+    }
+  }
+
+  flushGroup(bulletGroup);
+  for (const group of subheadingGroups.values()) flushGroup(group);
+  return flagged;
+}
+
+function findOpeningAnchorTocs(blocks) {
+  const flagged = new Map();
+  let currentH1;
+  let inOpening = false;
+  let anchorCount = 0;
+  let firstAnchorBlock;
+
+  const flushOpening = () => {
+    if (inOpening && currentH1 && anchorCount >= 3 && firstAnchorBlock) {
+      flagged.set(firstAnchorBlock.number, currentH1.number);
+    }
+    inOpening = false;
+    anchorCount = 0;
+    firstAnchorBlock = undefined;
+  };
+
+  for (const b of blocks) {
+    if (b.level === '#') {
+      flushOpening();
+      currentH1 = b;
+      inOpening = true;
+      continue;
+    }
+    if (!inOpening) continue;
+    if (b.level === '##') {
+      flushOpening();
+      continue;
+    }
+    const matches = b.raw.match(IN_PAGE_ANCHOR_LINK_RE);
+    if (matches && matches.length > 0) {
+      firstAnchorBlock ??= b;
+      anchorCount += matches.length;
+    }
+  }
+  flushOpening();
+  return flagged;
+}
 
 function findDuplicateMetricLeads(blocks) {
   const flagged = new Set();
@@ -166,6 +312,8 @@ function scan(input) {
   }
   if (blocks.length === 0) throw new Error('No visible copy found.');
   const duplicateMetricLeads = findDuplicateMetricLeads(blocks);
+  const gratuitousIndexNumbering = findGratuitousIndexNumbering(blocks);
+  const openingAnchorTocs = findOpeningAnchorTocs(blocks);
 
   const warnings = [];
   let heading;
@@ -184,6 +332,8 @@ function scan(input) {
     for (const [rule, pattern] of hints) if (pattern.test(copy)) report(rule);
     if (!level && hasButtonRemainingCount(raw, copy)) report('button-remaining-count');
     if (duplicateMetricLeads.has(number)) report('duplicate-metric-lead');
+    if (openingAnchorTocs.has(number)) report('opening-anchor-toc', openingAnchorTocs.get(number));
+    if (gratuitousIndexNumbering.has(number)) report('gratuitous-index-numbering', gratuitousIndexNumbering.get(number));
     // These are prompts to inspect the layout, never truncation limits.
     if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(copy)) {
       const display = level === '#' || level === '##';
