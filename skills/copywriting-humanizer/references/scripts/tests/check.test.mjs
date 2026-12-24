@@ -1,0 +1,306 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const cli = fileURLToPath(new URL('../copywriting-check.mjs', import.meta.url));
+function run(input, ...args) {
+  return spawnSync(process.execPath, [cli, ...args], { input, encoding: 'utf8' });
+}
+function check(input) {
+  const result = run(input, '-');
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout).warnings;
+}
+
+test('reports a repeated lead while keeping the location of its heading', () => {
+  const warnings = check('## 予約の変更\r\n\r\n**予約の変更**ができます。変更は前日までです。');
+  assert.equal(warnings.length, 1);
+  assert.deepEqual([warnings[0].rule, warnings[0].line, warnings[0].related], ['heading-echo', 3, 1]);
+});
+test('leaves useful qualifications and simple labels alone', () => {
+  assert.deepEqual(check('## 料金\n### 登録料0円\n月額利用料は別途必要です。\n## 対応地域\n東京・大阪'), []);
+});
+test('notes common formulas without failing the draft', () => {
+  const hits = check('## 仕事を、もっと自由に。\n初めての方にも、毎日使う方にも。\n探す。選ぶ。使う。');
+  assert.deepEqual(hits.map(w => w.rule), ['generic-promise','headline-pause','audience-sweep','dramatic-fragments']);
+});
+test('counts neighboring headings across paragraphs and resets for a new parent', () => {
+  const hits = check('## 使い方\n### 検索する\n条件を入力\n### 予約する\n### 登録する\n## 料金\n### 変更する');
+  assert.deepEqual(hits.map(w => [w.rule, w.line]), [['parallel-endings',5]]);
+});
+test('skips fenced examples and accepts links, punctuation and English', () => {
+  const hits = check('~~~md\n## Game-changing\n~~~\n[Choose a plan](#plans)\nChoose a plan.\nWhether you are new or a pro');
+  assert.deepEqual(hits.map(w => w.rule), ['adjacent-repeat','audience-sweep']);
+});
+test('rejects missing inputs, code alone and unextracted HTML', () => {
+  for (const input of ['', '   ', '~~~\nx\n~~~', '<h3>Example</h3>']) assert.equal(run(input, '-').status, 2);
+  assert.equal(run('', '/nonexistent/file.md').status, 2);
+  assert.equal(run('').status, 2);
+});
+test('catches a Japanese echo across an inserted object but not a related condition', () => {
+  const hits = check('## 日時を指定して予約\n乗りたい日時を指定して座席を予約できます。\n予約を変更できるのは前日までです。');
+  assert.deepEqual(hits.map(w => [w.rule, w.line]), [['heading-echo',2]]);
+});
+test('flags dense display copy without penalizing a short title or regular prose', () => {
+  const issues = check([
+    '## 仕様書は白紙で構いません。無料で相談できます',
+    '### 毎週の試作で進み具合を確かめ、市場に合わせて方針を変更',
+    '## 営業時間',
+    '来店前にご予約ください。受付後に確認のメールをお送りします。',
+    '## Our lead designer reviews the first sketch with you',
+    '## 「最初の一歩。」',
+  ].join('\n'));
+  assert.deepEqual(issues.filter(x => x.rule === 'dense-heading').map(x => x.line), [1, 2]);
+});
+test('counts visible Japanese characters without markup or comparison labels', () => {
+  const lines = ['## [**' + '字'.repeat(26) + '**](#title)', '### ' + '字'.repeat(20),
+    '1. ' + '字'.repeat(24), '2. ' + '字'.repeat(25), '- BEFORE: ' + '字'.repeat(28),
+    '変更後：' + '字'.repeat(29), '- ' + '長'.repeat(41), '## ' + '字'.repeat(27)];
+  const warnings = check(lines.join('\n')).filter(x => /^(long-|dense-)/.test(x.rule));
+  assert.deepEqual(warnings.map(x => [x.rule, x.line]),
+    [['long-step', 4], ['long-comparison', 6], ['dense-heading', 8]]);
+});
+test('reviews comparison labels in Japanese without treating ordinary sentences as labels', () => {
+  const hits = check(['現状：' + '字'.repeat(29), '刷新後：' + '字'.repeat(28),
+    '刷新後は' + '語'.repeat(32), '刷新後：' + '語'.repeat(29)].join('\n'));
+  assert.deepEqual(hits.filter(x => x.rule === 'long-comparison').map(x => x.line), [1, 4]);
+});
+test('links repeated two-part titles once per page across labels and intervening sections', () => {
+  const hits = check([
+    '# [**光を、着替える。**](#top)', '本文', '### 玄関を、照らす。', '## 商品一覧',
+    '## 雨の日も、軽やかに。', '## 書斎を、彩る。', '# 別のページ',
+    '## 港から、街へ。', '## 暮らしに、余白を。',
+  ].join('\r\n'));
+  assert.deepEqual(hits.filter(x => x.rule === 'repeated-headline-pause')
+    .map(x => [x.line, x.related]), [[5, 1], [9, 8]]);
+  assert.equal(hits.filter(x => x.line === 5).length, 1);
+  assert.ok(hits.some(x => x.line === 1 && x.rule === 'headline-pause'));
+});
+test('does not group separate pages, fenced examples, body text or small labels', () => {
+  const hits = check('# 街を、歩こう。\n背中を、押す。\n### 海を、渡ろう。\n~~~\n## 糸を、紡ぐ。\n~~~\n# 旅を、続けよう。');
+  assert.deepEqual(hits.map(x => x.rule), ['headline-pause','headline-pause','headline-pause']);
+});
+test('leaves lists and practical conditions alone when checking Japanese pauses', () => {
+  const hits = check([
+    '## 午前中に注文すると、翌日発送', '## 申し込みのあと、確認メールが届きます',
+    '## 紙、布、木から選べます', '## ご利用には、会員登録が必要です',
+    '## 予約してから、店頭で支払う', '## 予約を変更する場合、前日までにご連絡ください',
+  ].join('\n'));
+  assert.deepEqual(hits.filter(x => x.rule.includes('pause')), []);
+});
+test('does not flag a single concessive heading but can identify the same rhythm twice', () => {
+  assert.deepEqual(check('# 圏外でも、記録は止まらない。'), []);
+  const hits = check('# 圏外でも、記録は止まらない。\n## 雨の日も、普段どおり。');
+  assert.deepEqual(hits.map(x => [x.rule, x.line, x.related]), [['repeated-headline-pause', 2, 1]]);
+});
+test('keeps other repetition checks within the same page as the pause check', () => {
+  assert.deepEqual(check('# 利用する\n# 利用する\n# 注文する'), []);
+  assert.deepEqual(check('## 受付時間\n受付時間').map(w => w.rule), ['adjacent-repeat']);
+});
+
+test('reviews three-part claims in display headings, including mixed separators', () => {
+  const hits = check([
+    '# [設計と検証、量産を直接担う](#work)',
+    '## 企画・設計・製造を本人が直接手がける',
+    '## 調査、企画、開発を一貫して担当します。',
+    '# 施工・設計・監理を手掛ける',
+  ].join('\n'));
+  assert.deepEqual(hits.filter(h => h.rule === 'headline-inventory').map(h => h.line), [1, 2, 3, 4]);
+});
+test('leaves navigation, two-item claims, sentences and process steps alone', () => {
+  const hits = check([
+    '# 設計と施工を担う', '## 調査・企画・開発', '### 企画・制作・運営を担当',
+    '設計・施工・管理を担当します。', '## 一人ひとりの設計、施工を担当',
+    '## 紙、木、金属を選べます', '## 事業計画と図面を一緒に読む',
+  ].join('\n'));
+  assert.deepEqual(hits, []);
+});
+test('recognizes a stacked biography in a title or its lead and leaves normal credits alone', () => {
+  const hits = check([
+    '# 設計室', '', '設計者であり現場にも立つ代表・山田花子',
+    '## 大工でもある代表取締役 山田 太郎', '代表社員 山田花子',
+    '## 代表・山田花子', '設計者であり現場にも立つ代表・山田花子の紹介です。',
+    '### 執筆者', '設計者であり現場にも立つ代表・山田花子',
+  ].join('\n'));
+  assert.deepEqual(hits.map(h => [h.rule, h.line]), [['stacked-bio', 3], ['stacked-bio', 4]]);
+});
+test('flags parenthesized month snapshots attached to counts, with the copy intact', () => {
+  const copy = '公開レポート８１本（２０２６年１２月時点）';
+  const hits = check([copy, '事例 1,230 件 (2025年5月現在) を掲載', '提携先30社（2024年3月末時点）'].join('\n'));
+  assert.deepEqual(hits.map(h => [h.rule, h.line]), [['count-as-of', 1], ['count-as-of', 2], ['count-as-of', 3]]);
+  assert.equal(hits[0].text, copy);
+});
+test('does not flag publication dates, effective prices, measurement periods or fenced notes', () => {
+  assert.deepEqual(check([
+    '2026.12.17 記事を公開', '月額3万円（2026年12月現在）', '2026年12月1日から適用',
+    '2025年度の納期遵守率95%（対象100件）', '2025年に本店で受け付けた500件',
+    'ニュース（2026年12月号）', '~~~', '# 調査・設計・施工を担当', '記事10本（2026年12月時点）', '~~~',
+  ].join('\n')), []);
+});
+test('flags production instructions leaked into Japanese and English display text', () => {
+  const lines = [
+    '## キャッチなし（ロゴのみ）', '本文なし', '言葉の役割：案内見出し',
+    'Copy role: Persuasive heading', 'No tagline (film only)', 'No body text',
+  ];
+  assert.deepEqual(check(lines.join('\n')).map(w => [w.rule, w.line]),
+    lines.map((_, i) => ['handoff-marker', i + 1]));
+});
+test('accepts chapter labels, factual profiles and immediate sales terms together', () => {
+  assert.deepEqual(check([
+    '# 家具工房', '## 代表者紹介', '店の搬入口に合わせ、棚を二つに分けて設計しました。',
+    '## 作品', '飾り棚', '## 料金', '相談料0円', '現地調査は別料金です。',
+    '## Products', 'Bowl', '## Copy roles for designers', '本文なしで送信できます。',
+    'No tagline is required for submissions.', '~~~', 'キャッチなし', '~~~',
+  ].join('\n')), []);
+});
+
+test('flags private notes that leaked into a visible draft after concept selection', () => {
+  const input = [
+    '## 素材メモ（非掲載）', '### Material notes (not for display)',
+    '**ディレクターへの連絡（非掲載）**', 'For the director only',
+    '# 素材メモ（非掲載・全案共通）', '## Material notes (not for display, shared)',
+    '## 素材メモ', '## Material notes', '### For the director only at this performance',
+    '```', '素材メモ（非掲載）', '```',
+  ];
+  assert.deepEqual(check(input.join('\n')).map(w => [w.rule, w.line]),
+    [1, 2, 3, 4, 5, 6].map(line => ['handoff-marker', line]));
+});
+
+test('catches pass-one filenames and shot notes only as standalone production markers', () => {
+  const input = [
+    '# COPY-pass1-A.md', 'COPY-pass1-B.md', 'COPY-pass1-C.md',
+    '## 演出メモ（非掲載）', '**Shot notes (not for display)**',
+    '演出メモ', 'Shot notes', 'Open COPY-pass1-A.md to view the draft.',
+    'COPY-pass1-A.md.bak', '## Shot notes from the stage',
+  ];
+  assert.deepEqual(check(input.join('\n')).map(w => [w.rule, w.line]),
+    [1, 2, 3, 4, 5].map(line => ['handoff-marker', line]));
+});
+
+test('accepts a standalone English brand line followed by Japanese work and a qualified count', () => {
+  assert.deepEqual(check([
+    '# Type for Timetables', '## 制作事例', '駅の発車案内',
+    '2025年の掲出箇所　970か所', '同年、全国約1,000か所で使われました。',
+  ].join('\n')), []);
+});
+
+test('flags an explanatory summary lead under a navigation heading while sparing standalone English navigation labels', () => {
+  assert.deepEqual(check([
+    '# Still Architecture',
+    '## Services',
+    '### 基幹システムの再設計',
+    '## Open Source',
+    '- landing-humanizer（公開準備中）',
+  ].join('\n')), []);
+  const hits = check([
+    '## 取り組み',
+    '代表自身が判断から実装まで一気通貫で引き受ける3つの領域。',
+    '### 基幹システムの再設計',
+  ].join('\n'));
+  assert.deepEqual(hits.map(h => [h.rule, h.line, h.related]), [['navigation-lead', 2, 1]]);
+});
+
+test('flags unsolicited invitation blurbs under Contact and Japanese inquiry headings while sparing direct links and concrete terms', () => {
+  const hits = check([
+    '# Studio Example',
+    '## Contact',
+    '技術顧問、開発再建、個別講座についてご相談を受け付けています。',
+    '[お問い合わせへ](#contact)',
+    '## Inquiries',
+    'We welcome inquiries about technical advisory and system turnaround.',
+    '## Get in Touch',
+    'Feel free to get in touch about upcoming projects.',
+    '## お問い合わせ',
+    'お気軽にお問い合わせください。',
+    '## ご相談',
+    '制作や設計に関するご相談を承っております。',
+    '## ご依頼の入口',
+    '新規開発や技術顧問のご相談を受け付けています。',
+  ].join('\n'));
+  assert.deepEqual(
+    hits.map(h => [h.rule, h.line, h.related]),
+    [
+      ['navigation-lead', 3, 2],
+      ['navigation-lead', 6, 5],
+      ['navigation-lead', 8, 7],
+      ['navigation-lead', 10, 9],
+      ['navigation-lead', 12, 11],
+      ['navigation-lead', 14, 13],
+    ],
+  );
+  assert.deepEqual(check([
+    '# Studio Example',
+    '## Contact',
+    '[お問い合わせへ](#contact)',
+    '## ご相談',
+    '図面がなくても相談できます。',
+    '## お問い合わせ',
+    '初回相談30分・無料（オンライン）',
+  ].join('\n')), []);
+});
+
+test('flags button and CTA labels stuffed with parenthetical remaining counts while sparing plain action labels', () => {
+  const hits = check([
+    '## 導入事例',
+    '[さらに表示（残り 64 件）]',
+    '[さらに表示（残り 48 件）](#more)',
+    'さらに表示（残り…件）',
+    'もっと見る (残り12件)',
+    'Load more (64 remaining)',
+  ].join('\n'));
+  assert.deepEqual(
+    hits.map(h => [h.rule, h.line]),
+    [
+      ['button-remaining-count', 2],
+      ['button-remaining-count', 3],
+      ['button-remaining-count', 4],
+      ['button-remaining-count', 5],
+      ['button-remaining-count', 6],
+    ],
+  );
+  assert.deepEqual(check([
+    '## 導入事例',
+    '[さらに表示](#more)',
+    '## お知らせ',
+    'さらに表示',
+    '在庫（残り3点）は店頭で当日受け取れます。',
+  ].join('\n')), []);
+});
+
+test('flags duplicate-metric-lead above bullet and definition metric lists in the same chapter without flagging distinct context', () => {
+  const hits = check([
+    '## 導入効果',
+    '確認工数を1/3、差し戻しを1/2に抑え、年間970件を処理しています。',
+    '- 確認工数：1/3',
+    '- 差し戻し：1/2',
+    '- 年間処理件数：970件',
+    '## 運用実績',
+    '審査時間を1/3、再提出率を1/2に短縮しました。',
+    '審査時間',
+    ': 1/3',
+    '再提出率',
+    ': 1/2',
+    '## 制作実績',
+    '全国970か所で稼働し、稼働率99.8%を維持しています。',
+    '掲出箇所',
+    '970か所',
+    '稼働率',
+    '99.8%',
+  ].join('\n'));
+  assert.deepEqual(
+    hits.filter(h => h.rule === 'duplicate-metric-lead').map(h => h.line),
+    [2, 7, 13],
+  );
+  assert.deepEqual(check([
+    '## 導入効果',
+    '2025年4月から全拠点で本稼働しています。',
+    '- 確認工数：1/3',
+    '- 差し戻し：1/2',
+    '## 別の章',
+    '年間970件の審査を3名で担当しています。',
+    '### 内訳',
+    '- 確認工数：1/3',
+    '- 年間審査：970件',
+  ].join('\n')), []);
+});

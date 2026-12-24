@@ -31,6 +31,7 @@
 | [magi](skills/magi/) | 系統の異なる3つのLLM CLIへ同じ問いを独立に送り、採決結果または裏取り済みの調査レポートを、どの賢者が何を答えたかのマトリクスつきで返す |
 | [skill-suggest](skills/skill-suggest/) | プロジェクトの技術スタックを自動解析し、skills.shレジストリから最適なスキルを提案・インストール |
 | [ja-humanizer](skills/ja-humanizer/) | 本人の文体見本、語の用法、文書別の規則に沿って日本語を書く・直す。提出前に内部で検査し、完成稿を返す |
+| [copywriting-humanizer](skills/copywriting-humanizer/) | LPのコピーを作成・添削・点検する。単独でも、Webディレクターの台本（BRIEF.md）から章別に執筆する役でも使える |
 | [dashboard-humanizer](https://github.com/anyoneanderson/dashboard-humanizer) | （専用リポジトリ）画面骨格 12 種、部品 21 種、採寸済みトークン 11 系統から日本語の管理画面 HTML モックを組み立て、静的検査で AI スロップを落としてから出力する（[ライブカタログ](https://anyoneanderson.github.io/dashboard-humanizer/)） |
 | [harness-init](skills/harness-init/) | Harness Engineering 制御ループ（Planner/Generator/Evaluator エージェント・hooks・ガードスクリプト）をプロジェクトに導入 |
 | [harness-plan](skills/harness-plan/) | epic を計画: product-spec を起草し sprint roadmap を導出、sprint ごとに tracker Issue を起票 |
@@ -66,6 +67,7 @@ npx skills add anyoneanderson/agent-skills --skill agent-delegate -g -y
 npx skills add anyoneanderson/agent-skills --skill magi -g -y
 npx skills add anyoneanderson/agent-skills --skill skill-suggest -g -y
 npx skills add anyoneanderson/agent-skills --skill ja-humanizer -g -y
+npx skills add anyoneanderson/agent-skills --skill copywriting-humanizer -g -y
 
 # 専用リポジトリで公開している UI スキル（dashboard-humanizer）
 npx skills add anyoneanderson/dashboard-humanizer -g -y
