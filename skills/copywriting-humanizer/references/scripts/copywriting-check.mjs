@@ -86,6 +86,27 @@ const DEF_DD_RE = /^:\s+\S/u;
 const KV_ROW_RE = /^[^。！？!?\n]{1,28}(?:[:：]\s*|\u3000+|\t+)\S/u;
 const PROCEDURAL_HEADING_RE = /手順|流れ|フロー|ステップ|工程|フェーズ|進め方|スケジュール|タイムライン|アジェンダ|ロードマップ|ランキング|順位|\b(?:steps?|process|workflow|phases?|schedule|timeline|agenda|roadmap|how\s+it\s+works|ranking)\b/iu;
 const IN_PAGE_ANCHOR_LINK_RE = /(?<!!)\[[^\]]+\]\(#[^)\s]+\)/gu;
+const IN_PAGE_ANCHOR_TEST_RE = /(?<!!)\[[^\]]+\]\(#[^)\s]+\)/u;
+
+const HERO_REASSURANCE_TOKEN_RE = /(?:クレジットカード(?:登録)?不要|クレカ(?:登録)?不要|カード(?:登録)?不要|アカウント(?:登録|作成)?不要|会員(?:登録)?不要|サインアップ不要|ログイン不要|登録不要|(?:診断)?結果(?:は)?非保存|データ(?:は)?非保存|(?:結果|データ|入力内容)(?:は|を)?保存(?:しません|いたしません|されません)|保存(?:しません|いたしません|されません)|受動(?:確認|診断|検査)のみ|営業(?:電話|メール|連絡)(?:は)?(?:なし|一切なし|ありません|いたしません|しません)|確認範囲と安全性|\bno\s+credit\s+card(?:\s+(?:required|needed))?\b|\bno\s+card\s+required\b|\bno\s+sign[-\s]?up(?:\s+(?:required|needed))?\b|\bno\s+registration(?:\s+(?:required|needed))?\b|\bno\s+account(?:\s+(?:required|needed))?\b|\bno\s+login(?:\s+(?:required|needed))?\b|\b(?:results?\s+(?:are\s+)?|data\s+(?:is\s+)?)?not\s+stored\b|\bnothing\s+(?:is\s+)?stored\b|\bnever\s+stored\b|\bpassive\s+(?:checks?|scans?)\s+only\b|\bno\s+sales\s+calls?\b)/giu;
+const TECH_SLASH_STRIP_RE = /\b(?:ssl\/tls|tls\/ssl|http\/https|http\/[123]|tcp\/ip|ci\/cd|ui\/ux|i\/o|a\/b|24\/7)\b/giu;
+const HERO_MICROCOPY_SEP_RE = /[・·•|/]/u;
+const HERO_REASSURANCE_MESSAGE = 'Delete the reassurance microcopy strip beneath the hero input or primary CTA and leave clean empty air; place concrete pricing or contract terms in dedicated sections below ##.';
+
+const LEGAL_DOC_TITLE_RE = /^(?:プライバシー\s*ポリシー|個人情報保護方針|個人情報の取(?:り)?扱い(?:について)?|(?:サービス)?利用規約|privacy\s+(?:policy|notice)|terms(?:\s+of\s+(?:service|use)|\s*(?:&|and)\s*conditions)?)(?:\s*(?:[|｜—–-]\s*.+|[（(][^）)]+[）)]))?$/iu;
+const CYA_JP_PURPOSE_RE = /(?:回数制限|レート制限|レートリミット|(?:悪用|乱用|不正利用|連続実行)(?:の)?防止)のため/u;
+const CYA_JP_PLUMBING_RE = /(?:接続元\s*IP|送信元\s*IP|IP\s*アドレス|識別子|メモリ内|オンメモリ|インスタンス|保持|管理|記録)/iu;
+const CYA_EN_PURPOSE_RE = /\b(?:for|to\s+enforce)\s+(?:rate[-\s]?limit(?:ing|s)?|abuse\s+prevention|throttling)\b/iu;
+const CYA_EN_PLUMBING_RE = /\b(?:source\s+ip|client\s+ip|ip\s+address(?:es)?|identifiers?|in[-\s]?memory|instance\s+memory|process\s+memory|retained|kept|stored|managed|logged|tracked)\b/iu;
+const CYA_JP_PROTO_A_RE = /(?:DNS\s*照会|TLS\s*接続)/iu;
+const CYA_JP_PROTO_B_RE = /(?:決められたパスへの\s*GET|既定(?:の)?パスへの\s*GET|公開パスへの\s*GET|HTTP[S]?\s*(?:の\s*)?(?:GET|HEAD)\s*リクエストのみ)/iu;
+const CYA_EN_PROTO_A_RE = /\b(?:dns\s+lookups?|tls\s+(?:connections?|handshakes?))\b/iu;
+const CYA_EN_PROTO_B_RE = /\b(?:http[s]?\s+(?:get|head)\s+requests?\s+only|get\s+requests?\s+to\s+(?:fixed|predefined|designated|well-known)\s+paths?)\b/iu;
+const CYA_SCAN_CAVEAT_RE = /※?\s*ログイン(?:の)?試行やサーバー?(?:へ|に)負荷(?:のかかる|をかける)スキャンは(?:致しません|いたしません|行いません|実行しません)|\bwe\s+do\s+not\s+attempt\s+logins?\s+or\s+(?:run|perform)\s+high-load\s+scans?\b/iu;
+const CYA_DISCLAIMER_MESSAGE = 'Delete the sweeping marketing over-claim and its backend CYA excuse from the LP; place data-handling specifics in /privacy if needed.';
+
+const COINED_OR_META_HEADING_RE = /(?:(?:スコア|可視|最適|最大|言語|構造|抽象|仕組み)化(?:する|します)|の先にある(?:リスク|課題|価値|未来|世界|可能性)|(?:無料診断|診断|サービス|本ツール|ツール|プラン)で確認(?:する|できる)(?:範囲|項目|内容)|外部からの自動(?:スコア|評価|採点))/u;
+const COINED_OR_META_HEADING_MESSAGE = 'Replace the AI-coined verbalization, spatial cliché, or administrative scope meta-heading with a direct noun label or concrete reader outcome.';
 
 function isProceduralHeading(text) {
   return PROCEDURAL_HEADING_RE.test(text.normalize('NFKC'));
@@ -230,6 +251,48 @@ function findOpeningAnchorTocs(blocks) {
   return flagged;
 }
 
+function findHeroReassuranceClutter(blocks) {
+  const flagged = new Map();
+  let currentH1;
+  let inOpening = false;
+
+  for (const b of blocks) {
+    if (b.level === '#') {
+      currentH1 = b;
+      inOpening = true;
+      continue;
+    }
+    if (!inOpening) continue;
+    if (b.level === '##') {
+      inOpening = false;
+      continue;
+    }
+    const normalized = b.copy.normalize('NFKC');
+    const tokens = normalized.match(HERO_REASSURANCE_TOKEN_RE) || [];
+    if (tokens.length === 0) continue;
+    const withoutTechSlashes = normalized.replace(TECH_SLASH_STRIP_RE, ' ');
+    const hasSeparator = HERO_MICROCOPY_SEP_RE.test(withoutTechSlashes);
+    const hasAnchor = IN_PAGE_ANCHOR_TEST_RE.test(b.raw);
+    if (tokens.length >= 2 || hasSeparator || hasAnchor) {
+      flagged.set(b.number, currentH1.number);
+    }
+  }
+  return flagged;
+}
+
+function hasCyaImplementationDisclaimer(copy) {
+  const normalized = copy.normalize('NFKC');
+  if (CYA_JP_PURPOSE_RE.test(normalized) && CYA_JP_PLUMBING_RE.test(normalized)) return true;
+  if (CYA_EN_PURPOSE_RE.test(normalized) && CYA_EN_PLUMBING_RE.test(normalized)) return true;
+  if (CYA_SCAN_CAVEAT_RE.test(normalized)) return true;
+  for (const sentence of normalized.split(/(?<=[。！？!?])|\.(?=\s|$)/u)) {
+    if (!sentence.trim()) continue;
+    if (CYA_JP_PROTO_A_RE.test(sentence) && CYA_JP_PROTO_B_RE.test(sentence)) return true;
+    if (CYA_EN_PROTO_A_RE.test(sentence) && CYA_EN_PROTO_B_RE.test(sentence)) return true;
+  }
+  return false;
+}
+
 function findDuplicateMetricLeads(blocks) {
   const flagged = new Set();
   for (let i = 0; i < blocks.length; i++) {
@@ -314,6 +377,7 @@ function scan(input) {
   const duplicateMetricLeads = findDuplicateMetricLeads(blocks);
   const gratuitousIndexNumbering = findGratuitousIndexNumbering(blocks);
   const openingAnchorTocs = findOpeningAnchorTocs(blocks);
+  const heroReassuranceClutter = findHeroReassuranceClutter(blocks);
 
   const warnings = [];
   let heading;
@@ -321,18 +385,31 @@ function scan(input) {
   let previous;
   let ending = '';
   let run = 0;
+  let legalDocument = false;
   for (const { number, raw, level, copy, key } of blocks) {
     // A new page must not inherit a heading, badge or cadence from the previous one.
     if (level === '#') {
       heading = firstPause = previous = undefined;
       ending = '';
       run = 0;
+      legalDocument = LEGAL_DOC_TITLE_RE.test(copy.normalize('NFKC'));
     }
-    const report = (rule, related) => warnings.push({ line: number, rule, related, text: copy });
+    const report = (rule, related, message) => warnings.push(
+      message ? { line: number, rule, related, text: copy, message } : { line: number, rule, related, text: copy },
+    );
     for (const [rule, pattern] of hints) if (pattern.test(copy)) report(rule);
     if (!level && hasButtonRemainingCount(raw, copy)) report('button-remaining-count');
     if (duplicateMetricLeads.has(number)) report('duplicate-metric-lead');
     if (openingAnchorTocs.has(number)) report('opening-anchor-toc', openingAnchorTocs.get(number));
+    if (heroReassuranceClutter.has(number)) {
+      report('hero-reassurance-clutter', heroReassuranceClutter.get(number), HERO_REASSURANCE_MESSAGE);
+    }
+    if (!legalDocument && hasCyaImplementationDisclaimer(copy)) {
+      report('cya-implementation-disclaimer', undefined, CYA_DISCLAIMER_MESSAGE);
+    }
+    if ((level === '#' || level === '##' || level === '###') && COINED_OR_META_HEADING_RE.test(copy.normalize('NFKC'))) {
+      report('coined-or-meta-heading', undefined, COINED_OR_META_HEADING_MESSAGE);
+    }
     if (gratuitousIndexNumbering.has(number)) report('gratuitous-index-numbering', gratuitousIndexNumbering.get(number));
     // These are prompts to inspect the layout, never truncation limits.
     if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(copy)) {

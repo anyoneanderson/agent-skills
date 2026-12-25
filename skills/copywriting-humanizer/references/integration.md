@@ -17,14 +17,16 @@ the copywriter role.
 
 ### Copywriter role in subpage and polish modes
 
-Role separation holds in `subpage` and `polish` runs just as in `full` builds.
-Write or trim `COPY-<slug>.md` before the designer drafts and subtracts
-`.lh-work/<slug>-spec.html` and before any developer ports markup into framework
-`.tsx` components or i18n JSON dictionaries. When a `.tsx` coder edits JSX,
-TypeScript props and locale files directly without `COPY-<slug>.md`, component
-slots pull explanatory lead `<p>` lines, translated section titles and verbose
-CTA labels back onto the page. Settle every display string, intentional omission
-(`No body text`) and plain action label in `COPY-<slug>.md` first.
+Coordinators must never skip Role 2 (`COPY-<slug>.md` passing `copywriting-check.mjs`
+with `0` warnings) before designer HTML (`.lh-work/<slug>-spec.html`), Adversarial
+Evaluator Gate 1, or framework `.tsx` porting — across `full`, `standalone-lp`,
+`subpage` and `polish` runs. When Role 2 is skipped or rushed and a designer or
+`.tsx` coder improvises copy directly inside HTML, JSX, TypeScript props or locale
+JSON, pages accumulate AI-coined headings (`〜をスコア化する`, `無料診断で確認する範囲`),
+hero reassurance clutter (`登録不要・受動確認のみ・結果非保存`), explanatory lead `<p>`
+lines, translated section titles and defensive backend disclaimers. Settle every
+display string, intentional omission (`No body text`) and plain action label in
+`COPY-<slug>.md` and verify `0` checker warnings first.
 
 ## Reading the brief
 
@@ -89,7 +91,14 @@ the affected passage. Identify the chapter and the scope to confirm without
 copying sensitive details into the notes.
 
 What decision would readers lose without this detail? Even a long answer
-can be an optional example. When another chapter already answers the same
+can be an optional example. Apply the **Subtraction Over CYA Principle**: when a
+sweeping promise such as “results are never stored” (`結果非保存`) conflicts with
+backend rate-limiting, abuse prevention or request mechanics and would require an
+implementation footnote, delete the sweeping promise from `COPY-<slug>.md` rather
+than adding a defensive CYA disclaimer (source IP identifiers, instance memory,
+`DNS照会、TLS接続、決められたパスへのGET` caveats) to the LP, and note for the director
+that legal data-handling specifics belong in `/privacy`. Never let backend code
+review push implementation disclaimers onto marketing pages. When another chapter already answers the same
 question, give the director the chapter IDs, a version without the repetition
 and a home for any unique fact in the private notes. Propose merges, omitted
 headings or moves of required content there. Hold conflicts with fixed
@@ -199,8 +208,12 @@ choosing section-heading language, body density and CTA phrasing:
   decorative `01 / 02 / 03` numbering on unordered parallel items
   (`gratuitous-index-numbering`; reserve sequential numbers for chronological
   steps, ordered procedures or editioned catalog IDs), no opening `#anchor`
-  table of contents right under `# ` (`h1`, `opening-anchor-toc`), and no
-  parenthetical `(残りN件)` CTA clutter (`button-remaining-count`).
+  table of contents right under `# ` (`h1`, `opening-anchor-toc`), no hero
+  reassurance strips beneath the primary input or CTA (`hero-reassurance-clutter`),
+  no backend CYA implementation disclaimers (`cya-implementation-disclaimer`), no
+  AI-coined `〜化する` verbalizations, spatial clichés or administrative scope
+  headings (`coined-or-meta-heading`), and no parenthetical `(残りN件)` CTA
+  clutter (`button-remaining-count`).
 
 If neither `DESIGN.md` nor the director brief declares `standalone-lp`, treat the
 route as `site-unified` and ask the director before overriding any top-page axis.

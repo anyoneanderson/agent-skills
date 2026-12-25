@@ -428,3 +428,113 @@ test('flags an opening # (h1) in-page #anchor table of contents while sparing he
     '```',
   ].join('\n')), []);
 });
+
+test('flags hero-reassurance-clutter in the opening # (h1) hero section while sparing clean heroes and pricing sections below ##', () => {
+  const hits = check([
+    '# 公開ドメインのセキュリティ診断',
+    'ドメイン名を入力するとTLSとDNSの設定を確認します。',
+    '[診断する](#diagnose)',
+    '登録不要・受動確認のみ・結果非保存 · [確認範囲と安全性](#safety)',
+    '# クラウド在庫管理',
+    '[無料で試す](/signup)',
+    'クレカ不要・無料・最短3分',
+    '# WebScan',
+    'No credit card · No signup · Not stored',
+    '# QuickCheck',
+    'アカウント不要、カード登録不要ですぐに始められます。',
+    '# Passive Inspector',
+    '結果非保存 [確認範囲と安全性](#scope)',
+  ].join('\n'));
+  assert.deepEqual(
+    hits.filter(h => h.rule === 'hero-reassurance-clutter').map(h => [h.line, h.related]),
+    [
+      [4, 1],
+      [7, 5],
+      [9, 8],
+      [11, 10],
+      [13, 12],
+    ],
+  );
+  for (const h of hits.filter(x => x.rule === 'hero-reassurance-clutter')) {
+    assert.match(h.message, /empty air/i);
+  }
+
+  assert.deepEqual(check([
+    '# 公開ドメインのセキュリティ診断',
+    '公開されているSSL/TLSとDNSの設定を点検します。',
+    '[診断する](#diagnose)',
+    '## 料金と契約条件',
+    '初期費用0円・クレジットカード登録不要・営業電話なし',
+    'No credit card · No signup required for the sandbox plan.',
+    '```md',
+    '# Ignored Hero',
+    '登録不要・受動確認のみ・結果非保存',
+    '```',
+  ].join('\n')), []);
+});
+
+test('flags cya-implementation-disclaimer in LP drafts while exempting dedicated privacy/terms pages and fenced blocks', () => {
+  const hits = check([
+    '# 公開ドメインのセキュリティ診断',
+    '## 安全性について',
+    'DNS照会、TLS接続、決められたパスへのGETで確認します。',
+    '回数制限のため、接続元IPに基づく識別子、対象ドメイン、アクセス時刻をインスタンスのメモリ内で管理します。',
+    '※ログインの試行やサーバーへ負荷のかかるスキャンはいたしません。',
+    'TLS接続とHTTP GETリクエストのみで外部公開設定を点検します。',
+    '# Domain Check',
+    'For rate-limiting, a source IP identifier and timestamp are kept in instance memory.',
+    'Checks use DNS lookups and TLS handshakes with HTTP GET requests only.',
+  ].join('\n'));
+  assert.deepEqual(
+    hits.filter(h => h.rule === 'cya-implementation-disclaimer').map(h => h.line),
+    [3, 4, 5, 6, 8, 9],
+  );
+  for (const h of hits.filter(x => x.rule === 'cya-implementation-disclaimer')) {
+    assert.match(h.message, /\/privacy/);
+  }
+
+  assert.deepEqual(check([
+    '# プライバシーポリシー',
+    '## アクセスログと制限',
+    '回数制限のため、接続元IPアドレスと識別子をメモリ内で管理します。',
+    '# 利用規約',
+    '悪用防止のため、接続元IPを記録します。',
+    '# Privacy Policy',
+    'For rate-limiting, source IP identifiers are retained in instance memory.',
+    '# Terms of Service',
+    'For abuse prevention, client IP addresses are logged.',
+    '# 公開ドメインのセキュリティ診断',
+    '## 診断項目',
+    'SPF、DKIM、DMARCの設定不備とTLS証明書の有効期限を確認します。',
+    '```md',
+    '回数制限のため、接続元IPに基づく識別子をメモリ内で管理します。',
+    '```',
+  ].join('\n')), []);
+});
+
+test('flags coined-or-meta-heading on #, ##, and ### headings without flagging concise noun labels or body prose', () => {
+  const hits = check([
+    '# ドメインのセキュリティをスコア化する',
+    '## 無料診断で確認する範囲',
+    '## 公開設定の先にあるリスクまで診断する',
+    '### 外部からの自動スコア',
+    '## 業務知識を言語化する',
+    '### 本ツールで確認できる項目',
+  ].join('\n'));
+  assert.deepEqual(
+    hits.filter(h => h.rule === 'coined-or-meta-heading').map(h => h.line),
+    [1, 2, 3, 4, 5, 6],
+  );
+
+  assert.deepEqual(check([
+    '# 公開ドメインのセキュリティ診断',
+    '## 診断項目',
+    '診断結果をもとに優先課題を言語化する支援も行います。',
+    '## 構造化データの出力',
+    'JSON形式で結果を書き出せます。',
+    '#### 補足診断で確認する範囲',
+    '```md',
+    '## 無料診断で確認する範囲',
+    '```',
+  ].join('\n')), []);
+});

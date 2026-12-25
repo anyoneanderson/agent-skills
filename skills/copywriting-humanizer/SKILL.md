@@ -55,10 +55,11 @@ intent (4) and chapter questions (5). Preserve commitments and fixed strings.
 Select optional details yourself. If the plan promotes an incidental example
 or repeats a claim as a chapter, return a leaner alternative to the director.
 Keep the approved order until the director resolves structural changes.
-Preserve this copywriter role in `subpage` and `polish` modes too: write or trim
-`COPY-<slug>.md` before the designer's `.lh-work/<slug>-spec.html` subtraction
-pass and before framework `.tsx` porting, rather than letting a `.tsx` coder
-improvise display strings inside JSX or i18n JSON.
+Coordinators must never skip this copywriter role (`COPY-<slug>.md` passing
+`copywriting-check.mjs` with `0` warnings) before designer HTML or Adversarial
+Evaluator Gate 1 — across `full`, `standalone-lp`, `subpage` and `polish` modes —
+rather than letting a designer or `.tsx` coder improvise coined headings, hero
+micro-trust strips or defensive CYA disclaimers inside HTML, JSX or i18n JSON.
 
 Distinguish **design comparison** (one shared manuscript) from **concept
 comparison** (コンセプト比較). For concepts, draft only the opening and next
@@ -194,12 +195,20 @@ omissions as production instructions, separate from visible words.
    example or next step can earn a line. A heading alone can finish a section.
    Never invent benefits, extra steps, matching items, decorative `01 / 02 / 03`
    numbering on unordered items, a first-fold `#anchor` table of contents under
-   `#`, or filler cross-page links to fill available space.
-5. Give a display heading one job. “No body” is a reason to select, never to
-   concatenate sentences. For Japanese display type,
-   comparisons and steps, use the length guidance in the editorial principles.
-   If shortening creates jargon or leaves a modifier dangling, drop a secondary
-   detail or ask for space. Reread what remains after removing any supporting line.
+   `#`, hero reassurance strips (`登録不要・受動確認のみ・結果非保存`, `クレカ不要・無料`),
+   or filler cross-page links to fill available space. Leave clean empty air
+   beneath the hero input or primary CTA. Apply **Subtraction Over CYA**: when a
+   sweeping claim (such as “nothing stored”) conflicts with backend rate-limiting
+   or request handling, delete the sweeping claim rather than adding backend CYA
+   disclaimers (IP identifiers, instance memory, DNS/TLS/GET mechanics) to the LP;
+   keep data-handling specifics in `/privacy`.
+5. Give a display heading one job. Avoid AI-coined `〜化する` verbalizations
+   (`スコア化する`, `可視化する`), spatial clichés (`〜の先にあるリスク`), administrative
+   meta-headings (`無料診断で確認する範囲`) and awkward calques (`外部からの自動スコア`).
+   “No body” is a reason to select, never to concatenate sentences. For Japanese
+   display type, comparisons and steps, use the length guidance in the editorial
+   principles. If shortening creates jargon or leaves a modifier dangling, drop a
+   secondary detail or ask for space. Reread what remains after removing a line.
 
 ## Edit and verify
 

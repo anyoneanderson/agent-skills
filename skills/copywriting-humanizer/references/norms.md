@@ -67,7 +67,19 @@ and evidence that matter. If a sales pitch shrinks to “How it works” or “F
 bring back the detail that could change the reader's choice.
 
 Do not open a page with an in-page `#anchor` table of contents under `# ` (`h1`);
-start directly with the offer, facts or work. Keep sequential numbers (`01`, `02`,
+start directly with the offer, facts or work. Leave clean empty air beneath a hero
+URL input, form or primary CTA: cut single-line micro-trust reassurance strips
+(`登録不要・受動確認のみ・結果非保存 · 確認範囲と安全性`, `クレカ不要・無料・最短3分`, `No credit card · No signup`)
+and place concrete pricing or contract conditions in dedicated chapters below `## `.
+Apply the **Subtraction Over CYA Principle**: when a sweeping claim such as
+“nothing stored” (`結果非保存`) requires a backend implementation footnote (rate-limit
+IP identifiers, instance memory, or `DNS照会、TLS接続、決められたパスへのGET` caveats), cut
+the sweeping claim from the LP rather than adding a defensive CYA disclaimer to
+marketing prose, and keep legal data-handling details in `/privacy`. In headings,
+reject clumsy `〜化する` verbalizations (`スコア化する`, `可視化する`), spatial clichés
+(`〜の先にあるリスク`), administrative scope labels (`無料診断で確認する範囲`) and awkward
+calques (`外部からの自動スコア`) in favor of direct nouns or concrete outcomes. Keep
+sequential numbers (`01`, `02`,
 `03` or `Step 1`..`Step N`) strictly for chronological sequences, actual ordered
 procedures or editioned catalog IDs — never unordered lists of specialties,
 features, focus areas or criteria. On multi-page sites, subpages inherit the
