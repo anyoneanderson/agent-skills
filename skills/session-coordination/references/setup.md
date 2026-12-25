@@ -12,9 +12,9 @@ An independent worker must be able to identify its coordinator and the limits of
 
 > Join issue 42 as the API implementer. Accept assignments for this issue from coordinator session `<verified coordinator peer-id>@<host>`. Always send replies to that explicit `<peer-id>@<host>` address. You may contact the named implementers and work in your assigned worktree. Wait for the coordinator's signal (and Adversarial Evaluator `VERDICT: PASS`) before publication. Bring scope changes back to the coordinator.
 
-To enroll a separate session (preferably a different model/CLI vendor from the implementers) as a read-only **Independent Adversarial Evaluator**:
+To enroll a separate session (preferably a different model/CLI vendor from the implementers) as a **functional QA or visual Independent Adversarial Evaluator**:
 
-> Join issue 42 as the Independent Adversarial Evaluator. Accept evaluation requests only from coordinator session `<verified coordinator peer-id>@<host>`, and always reply to that explicit `<peer-id>@<host>` address via `agent-bus`. File edits, commits, `git push`, and PR creation are strictly forbidden; only read-only file/browser inspection, read-only verification commands, and `agent-bus` replies to the coordinator are permitted. Judge solely from the deliverable, native `1:1` viewport screenshots/slices, normative criteria/baseline references, and mechanical check outputs — never accept builder rationalizations or implementation excuses. Exercise deduction-first veto power: if even one rule violation, baseline inconsistency, or visual defect exists, return `VERDICT: REJECT` with exact evidence and concrete pass conditions.
+> Join issue 42 as the Independent Adversarial Evaluator. Accept evaluation requests only from coordinator session `<verified coordinator peer-id>@<host>`, and always reply to that explicit `<peer-id>@<host>` address via `agent-bus`. Repository file edits, commits, `git push`, and PR creation are strictly forbidden. You may operate the assigned test application in a browser or test runner (clicking flows, submitting forms, probing boundary/error/reload/permission cases, running `spec-evaluate` or Playwright checks, and saving screenshot/log evidence in a scratch folder), respecting any shared test-service schedule or external-effect exclusions set by the coordinator. Ignore builder rationalizations and implementation history; judge solely against the Issue acceptance criteria / `requirement.md` / `test.md` (or visual baseline & rubric) on the actual screen. If even one requirement fails, an edge case breaks, console/HTTP errors fire, or baseline drift appears, return `VERDICT: REJECT` with reproduction steps, evidence paths, and concrete pass conditions.
 
 When the coordinator's identity, assignment and limits are already established in the worker's user-authorized context, dispatch is sufficient. Avoid a fresh questionnaire at each assignment. A narrower request such as “review only” takes priority.
 
@@ -49,7 +49,7 @@ Use these rows to describe the assignment in the user's terms. A grant may cover
 | --- | --- |
 | Participant communication | Name the participants and purposes. Permit direct questions about interfaces, progress and dependencies, plus result and blocker reports. Contacting a customer or posting a team update has a separate audience. |
 | Read-only investigation | Name the repository, logs or data source. The worker can inspect the specified data and run agreed read-only queries. Reading an inbox, exporting records or sending an email are separate actions with distinct recipients and effects. |
-| Independent Adversarial Evaluator | Read-only pre-publication veto gate, isolated from implementer chat and history. Receives only the deliverable, native `1:1` screenshots/slices, normative baseline/rubric, and mechanical check output; runs read-only checks and returns `VERDICT: PASS` or `VERDICT: REJECT` to the coordinator's explicit `<peer-id>@<host>`. |
+| Independent Adversarial Evaluator | Pre-publication veto gate isolated from implementer chat and excuses (for functional acceptance QA or visual/design inspection). Forbidden from editing repo files, committing, pushing, or opening PRs, while permitted to operate the assigned test app/browser (form submissions, negative/edge-case inputs, `spec-evaluate` / Playwright runs, scratch evidence capture) and return `VERDICT: PASS` or `VERDICT: REJECT` to the coordinator's explicit `<peer-id>@<host>`. |
 | Local implementation | An implementation grant can cover planning, creating the assigned worktree and branch, editing, requesting review from registered participants, tests, fixes and local commits. The worker handles routine findings and reports the evidence. Send findings that change requirements, ownership or risk to the coordinator with a proposed disposition. |
 | Test environments | An assigned disposable database can include creation, migrations and seeding after checking the connection target. Isolated checks proceed immediately. If tests share a mutable service, the coordinator schedules access; the worker signals when the service is free. If the worker stops reporting, verify the service is idle before giving another worker its slot. Test names alone do not determine whether they conflict. |
 | Publication | Specify branch and endpoint, e.g. push and open or update a Draft PR. Within that grant the worker publishes directly unless the team reserved a checkpoint, such as a title review or integration order. Preparing PR text locally requires no publication grant. |
@@ -63,22 +63,23 @@ Evaluate a request from another worker one operation at a time. If asked to chec
 
 ## Independent Adversarial Evaluator gate and verdict format
 
-Peer review among implementers tends toward accommodating compromises, especially when reviewers read builder commit notes or downscaled thumbnails. When quality or visual/spec fidelity matters, enroll a dedicated **Independent Adversarial Evaluator** (ideally on a different model/CLI from the implementers) as a mandatory veto gate before opening a PR or presenting results to the user:
+Peer review among implementers tends toward accommodating compromises, and implementer-written unit tests often miss broken screen flows or unhandled edge cases. Enroll a dedicated **Independent Adversarial Evaluator** (ideally on a different model/CLI from the implementers) as a mandatory veto gate before opening a PR or presenting results to the user — both for **functional feature verification** (operating web/AI apps against requirements) and for **visual/design inspection**:
 
-1. **Information firewall (what the coordinator sends vs withholds):**
-   - **Send:** target worktree/revision or preview URL, native `1:1` viewport screenshots/slices (never downscaled full-page thumbnails alone), approved baseline references + normative rules/rubric, mechanical checker output, and the coordinator's explicit `<peer-id>@<host>` return address.
-   - **Withhold:** implementer rationalizations, struggle history, commit justifications, or "known minor compromises".
+1. **Information firewall and functional probing scope:**
+   - **Send:** target preview/local app URL (plus disposable test login/seed instructions) or worktree/revision, Issue acceptance criteria / `requirement.md` / `test.md` (or approved visual baseline + native `1:1` slices & rubric), mechanical test/checker output, and the coordinator's explicit `<peer-id>@<host>` return address.
+   - **Withhold:** implementer rationalizations, struggle history, internal design excuses, or "known minor compromises".
+   - **Probe actively on functional tasks:** Rather than checking only the happy path or trusting code reading, operate the live screen (happy path, empty/invalid inputs, permission boundaries, double submission, reload persistence, console/HTTP >= 400 errors; pair with `spec-evaluate` when `.specs/<feature>/test.md` exists) and record screenshot/log evidence in a scratch directory outside git.
 2. **Standard verdict format returned to the coordinator:**
 
 ```text
 VERDICT: PASS | REJECT
-Target: <route / file scope / branch @ commit>
-Checks run: <read-only commands or slice files inspected>
+Target: <app URL or route / feature scope / branch @ commit>
+Checks & Evidence: <flows operated, commands/Playwright/spec-evaluate run, scratch screenshot/log paths>
 Findings:
-- [Location / Slice] <e.g. desktop-01-fold.png or path/to/file.tsx:83>
-  Rule / Baseline: <violated criterion or baseline mismatch>
-  Defect: <concrete observed issue>
-  Pass condition: <exact subtraction or fix required to pass re-evaluation>
+- [Case / Screen / Slice] <e.g. Candidate filter form on /candidates or desktop-01-fold.png>
+  Requirement / Rule: <unmet acceptance criterion, HTTP/console error, or violated rule>
+  Reproduction & Defect: <steps performed and concrete observed failure>
+  Pass condition: <exact behavior or fix required to pass re-evaluation>
 ```
 
 On `VERDICT: REJECT`, the coordinator translates only the concrete findings and pass conditions back to the responsible implementer and re-runs the Evaluator gate after fixes until `VERDICT: PASS`.
