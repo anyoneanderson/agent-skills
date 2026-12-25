@@ -15,6 +15,17 @@ the copywriter role.
   needed. Do not ask the user or infer missing history. For an audit, review what is
   available and state the limits.
 
+### Copywriter role in subpage and polish modes
+
+Role separation holds in `subpage` and `polish` runs just as in `full` builds.
+Write or trim `COPY-<slug>.md` before the designer drafts and subtracts
+`.lh-work/<slug>-spec.html` and before any developer ports markup into framework
+`.tsx` components or i18n JSON dictionaries. When a `.tsx` coder edits JSX,
+TypeScript props and locale files directly without `COPY-<slug>.md`, component
+slots pull explanatory lead `<p>` lines, translated section titles and verbose
+CTA labels back onto the page. Settle every display string, intentional omission
+(`No body text`) and plain action label in `COPY-<slug>.md` first.
+
 ## Reading the brief
 
 1. Sections 1 and 2 identify the takeaway, mechanism and hesitation. Check what
@@ -163,17 +174,36 @@ strings and resume plain Japanese for items and prose from #2 unless instructed
 otherwise (brand, corporate and studio `Navigation heading` labels may use
 standalone 1–2 word English such as `Service`, `Works`, `Open Source`,
 `Principal` or `Contact` with no introductory body line).
-When drafting or revising subpages (`/company`, `/investment`, `/tech-stack`,
-`/cases`), inherit the flagship top page's section-heading language and zero-lead
-discipline: if the top page uses standalone English chapter labels with no
-subtitle `<p>`, use matching standalone English labels on subpages (`Overview`,
-`Career`, `Practice`, `Focus`, `Criteria`, `Contact`) instead of regressing to
-Japanese section headings (`会社概要`, `経歴`, `専門分野`) or inventing filler
-auxiliary cross-links (`開発・技術支援を見る`). Likewise, never insert a
-first-fold `#anchor` table-of-contents directory right under `# ` (`h1`) or
-attach decorative `01 / 02 / 03` prefixes to unordered parallel items; reserve
-sequential numbers for chronological steps, ordered procedures or editioned
-catalog IDs.
+### Route tier contract: site-unified vs standalone-lp
+
+Check the route classification in `DESIGN.md` or the director's brief before
+choosing section-heading language, body density and CTA phrasing:
+
+- **`site-unified` (`サイト共通系`)** — Corporate and site-wide subpages (`/company`,
+  `/cases`, `/services`, `/investment`, `/tech-stack`, `/media`, `/contact`) lock
+  100% to the flagship top page's section-heading language and silence convention,
+  word economy and plain action labels. When the top page uses standalone English
+  chapter labels with zero explanatory lead `<p>`, write matching standalone
+  English labels (`Overview`, `Career`, `Practice`, `Focus`, `Criteria`,
+  `Contact`) with “No body text” under the heading instead of reverting to
+  Japanese section headings (`会社概要`, `経歴`, `専門分野`) or inventing filler
+  auxiliary cross-links (`開発・技術支援を見る`).
+- **`standalone-lp` (`独立 LP 例外系`)** — Dedicated product, course or campaign
+  conversion LPs explicitly declared as `standalone-lp` in `DESIGN.md` or the
+  director brief (such as `/claude-code-lesson`) may override only their declared
+  axes, allowing persuasive Japanese benefit headlines and conversion-focused
+  chapter arguments where readers weigh a concrete offer. Every universal
+  anti-slop rule remains mandatory, and `copywriting-check.mjs` must finish with
+  `0` warnings: no repeated leads echoing headings (`heading-echo`,
+  `duplicate-metric-lead`), no unsolicited `Contact` invitation blurbs, no
+  decorative `01 / 02 / 03` numbering on unordered parallel items
+  (`gratuitous-index-numbering`; reserve sequential numbers for chronological
+  steps, ordered procedures or editioned catalog IDs), no opening `#anchor`
+  table of contents right under `# ` (`h1`, `opening-anchor-toc`), and no
+  parenthetical `(残りN件)` CTA clutter (`button-remaining-count`).
+
+If neither `DESIGN.md` nor the director brief declares `standalone-lp`, treat the
+route as `site-unified` and ask the director before overriding any top-page axis.
 Check any required large line against the scene. If nothing would be lost
 by removing it, write a different line. Return conflicting instructions
 or a scene that undermines the brand to the director before handoff.

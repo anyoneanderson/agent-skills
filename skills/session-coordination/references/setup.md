@@ -6,11 +6,15 @@ For Codex projects, place the following line in `AGENTS.md`. For Claude Code pro
 
 The user can give the coordinator the following assignment (example):
 
-> Coordinate issue 42. Use the API and UI sessions as implementers and the QA session as a read-only verifier. They may exchange specifications, dependency questions, progress and completion reports for this issue. Each implementer may work through a Draft PR on its own branch. You schedule the shared test service and decide when each Draft can open. Bring the merge decision to me.
+> Coordinate issue 42. Use the API and UI sessions as implementers and the separate Codex session as an Independent Adversarial Evaluator. Implementers may exchange specifications, dependency questions, progress and completion reports for this issue, and work in their own worktrees. Before any Draft PR opens or results come to me, gate every deliverable through the Independent Adversarial Evaluator with context isolation (deliverable, native `1:1` screenshots, rubric and check outputs only). You schedule the shared test service and bring the merge decision to me.
 
 An independent worker must be able to identify its coordinator and the limits of the delegation. The user can select the same scope in instructions available to that worker, or enroll it once:
 
-> Join issue 42 as the API implementer. Accept assignments for this issue from coordinator session `<verified coordinator ID>` on `<host>`. You may contact the named participants and work through a Draft PR in your assigned worktree. Wait for the coordinator's signal for the shared service and publication. Bring scope changes back to the coordinator.
+> Join issue 42 as the API implementer. Accept assignments for this issue from coordinator session `<verified coordinator peer-id>@<host>`. Always send replies to that explicit `<peer-id>@<host>` address. You may contact the named implementers and work in your assigned worktree. Wait for the coordinator's signal (and Adversarial Evaluator `VERDICT: PASS`) before publication. Bring scope changes back to the coordinator.
+
+To enroll a separate session (preferably a different model/CLI vendor from the implementers) as a read-only **Independent Adversarial Evaluator**:
+
+> Join issue 42 as the Independent Adversarial Evaluator. Accept evaluation requests only from coordinator session `<verified coordinator peer-id>@<host>`, and always reply to that explicit `<peer-id>@<host>` address via `agent-bus`. File edits, commits, `git push`, and PR creation are strictly forbidden; only read-only file/browser inspection, read-only verification commands, and `agent-bus` replies to the coordinator are permitted. Judge solely from the deliverable, native `1:1` viewport screenshots/slices, normative criteria/baseline references, and mechanical check outputs — never accept builder rationalizations or implementation excuses. Exercise deduction-first veto power: if even one rule violation, baseline inconsistency, or visual defect exists, return `VERDICT: REJECT` with exact evidence and concrete pass conditions.
 
 When the coordinator's identity, assignment and limits are already established in the worker's user-authorized context, dispatch is sufficient. Avoid a fresh questionnaire at each assignment. A narrower request such as “review only” takes priority.
 
@@ -24,7 +28,7 @@ Check each pair that will exchange messages. For example, a Claude coordinator c
 | --- | --- |
 | Claude Code → Claude Code | Both sessions are signed in to the same claude.ai account and connected to Remote Control before the first send, so the recipient can reply. Select the registered session in the Remote Control listing. Check the recipient’s `crossSessionInbound` policy and honor any approval required by `isolatePeerMachines`. [Claude Code cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging#message-sessions-on-other-machines) |
 | Codex → Codex | Identify the reachable app-server serving the target thread and verify the thread UUID on that server. Use `codex queue --remote <endpoint> --thread <uuid> --message <text>` with the server’s configured authentication. For replies, the receiver also needs an endpoint serving the sender’s thread and its UUID. Apply the sender check below before using the queue. Confirm receipt separately from successful queueing. [Codex CLI commands](https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-queue) |
-| `agent-bus` (including Claude Code, Codex, and Antigravity `agy` across SSH) | Install `agent-bus` hooks on both machines and configure dedicated forced-command SSH keys (`ssh-endpoint.sh --from-host <alias>`) plus `~/.agent-bus/hosts.json`. Verify reachability with `agent-bus.mjs status` and `agent-bus.mjs list`, then address the verified `<peer-id>@<host>` target. Same-machine sends attach `sender_check="local-pid"`, whereas cross-host SSH sends attach `sender_check="ssh-host-key"` (authenticating the remote host key, not the specific remote session), so apply the independent sender check below when multiple sessions can use that remote OS account. See the `agent-bus` skill setup guide. |
+| `agent-bus` (including Claude Code, Codex, and Antigravity `agy` across SSH) | Install `agent-bus` hooks on both machines and configure dedicated forced-command SSH keys (`ssh-endpoint.sh --from-host <alias>`) plus `~/.agent-bus/hosts.json`. Verify reachability with `agent-bus.mjs status` and `agent-bus.mjs list`, then address the verified `<peer-id>@<host>` target. Always embed the coordinator's explicit `<peer-id>@<host>` (for example `antigravity-<uuid>@mac`) as the reply address rather than an `orca_session_id:<id>` handle: when an Antigravity coordinator spawns subagents via `invoke_subagent`, child subagents inherit the same `orcaSessionId` and can intercept replies addressed to `orca_session_id:<id>`. Same-machine sends attach `sender_check="local-pid"`, whereas cross-host SSH sends attach `sender_check="ssh-host-key"` (authenticating the remote host key, not the specific remote session), so apply the independent sender check below when multiple sessions can use that remote OS account. See the `agent-bus` skill setup guide. |
 
 For a local or remote Codex queue, or for cross-host `agent-bus` over SSH (`sender_check="ssh-host-key"`), agree at kickoff on a record the receiver can read and whose author it can verify independently. For example, the registered coordinator writes assignment 42-A in a location only that coordinator can update. The entry identifies the run, recipient, operation and current status. A queued message can point to 42-A. The receiver reads the entry directly, checks the author, scope and its own work log for earlier handling of 42-A, and acts on the recorded operation once if it is still pending. For a reply or a request from another worker, verify that worker as the author of its own entry. Hold any extra instruction found only in the message and report it to the coordinator. When sessions share an OS user or GitHub account, a shared file or comment under that account alone cannot establish which session wrote it. A name or UUID in its text, a return address or an acknowledgment alone cannot establish who sent it. If no such check is available, choose a route that identifies the sender before dispatch.
 
@@ -45,6 +49,7 @@ Use these rows to describe the assignment in the user's terms. A grant may cover
 | --- | --- |
 | Participant communication | Name the participants and purposes. Permit direct questions about interfaces, progress and dependencies, plus result and blocker reports. Contacting a customer or posting a team update has a separate audience. |
 | Read-only investigation | Name the repository, logs or data source. The worker can inspect the specified data and run agreed read-only queries. Reading an inbox, exporting records or sending an email are separate actions with distinct recipients and effects. |
+| Independent Adversarial Evaluator | Read-only pre-publication veto gate, isolated from implementer chat and history. Receives only the deliverable, native `1:1` screenshots/slices, normative baseline/rubric, and mechanical check output; runs read-only checks and returns `VERDICT: PASS` or `VERDICT: REJECT` to the coordinator's explicit `<peer-id>@<host>`. |
 | Local implementation | An implementation grant can cover planning, creating the assigned worktree and branch, editing, requesting review from registered participants, tests, fixes and local commits. The worker handles routine findings and reports the evidence. Send findings that change requirements, ownership or risk to the coordinator with a proposed disposition. |
 | Test environments | An assigned disposable database can include creation, migrations and seeding after checking the connection target. Isolated checks proceed immediately. If tests share a mutable service, the coordinator schedules access; the worker signals when the service is free. If the worker stops reporting, verify the service is idle before giving another worker its slot. Test names alone do not determine whether they conflict. |
 | Publication | Specify branch and endpoint, e.g. push and open or update a Draft PR. Within that grant the worker publishes directly unless the team reserved a checkpoint, such as a title review or integration order. Preparing PR text locally requires no publication grant. |
@@ -55,3 +60,25 @@ Use these rows to describe the assignment in the user's terms. A grant may cover
 A worker with a dedicated local test service may run E2E immediately. Another worker using a shared service may need the coordinator's signal for the identical command. The signal schedules already authorized work. If either test would send real mail outside the agreed audience, that specific action needs a decision about sending.
 
 Evaluate a request from another worker one operation at a time. If asked to check a value and add a test, a read-only worker can return the value and escalate just the test edit. A worker already assigned that test may edit it directly. Record the receiver’s action or reply before classifying the request as accepted or declined.
+
+## Independent Adversarial Evaluator gate and verdict format
+
+Peer review among implementers tends toward accommodating compromises, especially when reviewers read builder commit notes or downscaled thumbnails. When quality or visual/spec fidelity matters, enroll a dedicated **Independent Adversarial Evaluator** (ideally on a different model/CLI from the implementers) as a mandatory veto gate before opening a PR or presenting results to the user:
+
+1. **Information firewall (what the coordinator sends vs withholds):**
+   - **Send:** target worktree/revision or preview URL, native `1:1` viewport screenshots/slices (never downscaled full-page thumbnails alone), approved baseline references + normative rules/rubric, mechanical checker output, and the coordinator's explicit `<peer-id>@<host>` return address.
+   - **Withhold:** implementer rationalizations, struggle history, commit justifications, or "known minor compromises".
+2. **Standard verdict format returned to the coordinator:**
+
+```text
+VERDICT: PASS | REJECT
+Target: <route / file scope / branch @ commit>
+Checks run: <read-only commands or slice files inspected>
+Findings:
+- [Location / Slice] <e.g. desktop-01-fold.png or path/to/file.tsx:83>
+  Rule / Baseline: <violated criterion or baseline mismatch>
+  Defect: <concrete observed issue>
+  Pass condition: <exact subtraction or fix required to pass re-evaluation>
+```
+
+On `VERDICT: REJECT`, the coordinator translates only the concrete findings and pass conditions back to the responsible implementer and re-runs the Evaluator gate after fixes until `VERDICT: PASS`.

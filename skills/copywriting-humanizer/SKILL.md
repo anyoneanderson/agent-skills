@@ -22,9 +22,14 @@ automatically append a translation or subtitle. Resume plain Japanese for
 prose and items from #2; on brand, corporate and studio pages, Navigation
 heading labels (`##`) may use standalone 1–2 word English (`Service`, `Works`,
 `Open Source`, `Principal`, `Contact`) with no introductory sentence below.
-Subpages inherit the flagship top page's section-heading language (`Overview`,
-`Career`, `Practice`, `Focus`, `Criteria`, `Contact`) rather than reverting to
-Japanese section headings or adding unrequested cross-page links.
+On `site-unified` (`サイト共通系`) subpages (`/company`, `/cases`, `/services`,
+`/investment`, `/tech-stack`, `/media`, `/contact`), inherit 100% of the flagship
+top page's section-heading language and silence convention (`Overview`, `Career`,
+`Practice`, `Focus`, `Criteria`, `Contact` with zero lead `<p>`), word economy
+and plain action labels; only `standalone-lp` (`独立 LP 例外系`) conversion routes
+explicitly declared in `DESIGN.md` or the director brief may use persuasive
+Japanese benefit headlines on their declared axes while still passing
+`copywriting-check.mjs` with `0` warnings.
 Keep essential terms understandable to the intended reader.
 
 ## Choose the task and the role
@@ -50,6 +55,10 @@ intent (4) and chapter questions (5). Preserve commitments and fixed strings.
 Select optional details yourself. If the plan promotes an incidental example
 or repeats a claim as a chapter, return a leaner alternative to the director.
 Keep the approved order until the director resolves structural changes.
+Preserve this copywriter role in `subpage` and `polish` modes too: write or trim
+`COPY-<slug>.md` before the designer's `.lh-work/<slug>-spec.html` subtraction
+pass and before framework `.tsx` porting, rather than letting a `.tsx` coder
+improvise display strings inside JSX or i18n JSON.
 
 Distinguish **design comparison** (one shared manuscript) from **concept
 comparison** (コンセプト比較). For concepts, draft only the opening and next
