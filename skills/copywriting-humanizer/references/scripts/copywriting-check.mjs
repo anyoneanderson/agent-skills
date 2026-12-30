@@ -108,6 +108,261 @@ const CYA_DISCLAIMER_MESSAGE = 'Delete the sweeping marketing over-claim and its
 const COINED_OR_META_HEADING_RE = /(?:(?:スコア|可視|最適|最大|言語|構造|抽象|仕組み)化(?:する|します)|の先にある(?:リスク|課題|価値|未来|世界|可能性)|(?:無料診断|診断|サービス|本ツール|ツール|プラン)で確認(?:する|できる)(?:範囲|項目|内容)|外部からの自動(?:スコア|評価|採点))/u;
 const COINED_OR_META_HEADING_MESSAGE = 'Replace the AI-coined verbalization, spatial cliché, or administrative scope meta-heading with a direct noun label or concrete reader outcome.';
 
+const NON_DISPLAY_SECTION_HEAD_RE = /^(?:(?:素材メモ|ディレクターへの連絡|演出メモ)\s*[（(]非掲載|(?:material|shot)\s+notes\s*\(not\s+for\s+display|for\s+the\s+director\s+only)/iu;
+const PAIN_EXEMPT_SECTION_HEAD_RE = /^(?:よくある(?:ご?質問|質問)|faq|q\s*&\s*a|注意事項|ご注意事項|免責事項|対象外(?:業務|の範囲)?|お受けできない(?:業務|内容)|利用条件|制約事項|limitations?|exclusions?|restrictions?)$/iu;
+const PAIN_EXCLUSION_LINE_RE = /^(?:※|＊|注(?:意|記)?\s*[:：]|対象外\s*[:：]|非対応\s*[:：]|除外\s*[:：]|免責\s*[:：]|\*(?!\s)|note\s*:|exclusions?\s*:|out\s+of\s+scope\s*:|not\s+(?:supported|included)\s*:|limitations?\s*:)/iu;
+const PAIN_JP_POLICY_REFUSAL_RE = /(?:対応|お受け|承り|引き受け|ご?利用|変更|キャンセル|返金|返品|交換|併用|再発行|指定)(?:は|も)?(?:できません|いたしかねます|致しかねます)[。.]?$/u;
+const PAIN_JP_LABEL_PREFIX_RE = /^(?:状況|課題|悩み|お悩み|背景|現状|問題|相談背景|場面|ケース\s*\d*)\s*[:：]\s*/u;
+const PAIN_EN_LABEL_PREFIX_RE = /^(?:situation|challenge|pain(?:\s+point)?|problem|issue|trigger|case\s*\d*)\s*:\s*/iu;
+const JP_ABSTRACT_PAIN_END_RE = /(?:判断(?:が)?(?:できない|できません)|精査(?:が)?(?:できない|できません)|評価(?:が)?(?:できない|できません)|見極め(?:が)?(?:られない|られません|できない|できません)|決め(?:られない|られません)|決断(?:が)?(?:できない|できません)|描け(?:ない|ません)|定ま(?:らない|りません)|決ま(?:らない|りません)|下せ(?:ない|ません)|(?:分か|わか)(?:らない|りません)|(?:判断|見当)がつ(?:かない|きません)|確信が持て(?:ない|ません)|踏み切れ(?:ない|ません)|絞り込め(?:ない|ません)|切り分け(?:られない|られません|できない|できません)|算出(?:できない|できません)|見積もれ(?:ない|ません)|(?:前に)?進(?:まない|みません)|見え(?:ない|ません)|見通せ(?:ない|ません)|追いつ(?:かない|きません)|手が回(?:らない|りません)|(?:見極める|判断できる|相談できる|任せられる|推進できる|主導できる)?(?:人|人材|担当|担当者|責任者|判断者|適任者|相談相手)がい(?:ない|ません)|(?:社内に|現場に)?(?:知見|ノウハウ|余裕|余力|基準|評価軸|体制|相談先|前例|根拠)が(?:ない|ありません))[。.]?$/u;
+const EN_PASSIVE_POLICY_EXCLUSION_RE = /\b(?:cannot|can't|unable\s+to)\s+be\s+(?:returned|refunded|canceled|cancelled|combined|exchanged|transferred|redeemed|applied|modified|changed|reissued|waived|used\s+with)\b/iu;
+const EN_ABSTRACT_PAIN_RE = /\b(?:cannot|can't|unable\s+to|no\s+one\s+(?:in[-\s]?house|internally|on\s+the\s+team)(?:\s+to|\s+can|\s+who\s+can)?|unsure\s+(?:how|whether|which|what|where)|lack(?:ing)?\s+(?:in[-\s]?house|internal|clear|a\s+clear)|(?:do\s+not|don't)\s+know\s+(?:how|whether|which|what|where)|hard\s+to\s+(?:judge|tell|evaluate|decide))\b/iu;
+const ABSTRACT_PAIN_INVENTORY_MESSAGE = 'Replace stacked abstract inability/lack bullets with concrete desk-trigger scenes, named artifacts, and first-move deliverables (e.g. U16/U17).';
+
+const MD_LINK_GLOBAL_RE = /(?<!!)\[([^\]]+)\]\(([^)\s]+)\)/gu;
+const HERO_CTA_LINE_PREFIX_RE = /^(?:(?:[-*+]|\d+[.)])\s+)?(?:(?:主ボタン|副ボタン|補助ボタン|補助導線|サブ導線|ボタン|主導線|導線|CTA|Primary(?:\s+CTA|\s+button)?|Secondary(?:\s+CTA|\s+button|\s+link)?|Button)\s*[:：]\s*)?/iu;
+const HERO_COMPOUND_SAFE_SLASH_RE = /\b(?:ssl\/tls|tls\/ssl|http\/https|http\/[123]|tcp\/ip|ci\/cd|ui\/ux|i\/o|a\/b|24\/7|did\/vc|ar\/vr|ai\/ml|r&d|m&a)\b/giu;
+const HERO_COMPOUND_DIVIDER_RE = /(?:\s+\/\s+|／|\s+[—–―|｜]\s+|\s+-\s+|\s*[:：]\s*)/u;
+const GENERIC_JP_CTA_NOUN_RE = /^(?:お?問い合わせ|お?問合せ|ご?相談|無料相談|初回相談|資料請求|お?申し込み|お?申込み|無料診断|トライアル|無料体験)$/u;
+const EN_CTA_STOPWORDS = new Set([
+  'a', 'an', 'the', 'of', 'for', 'to', 'in', 'on', 'at', 'by', 'with', 'from', 'and', 'or',
+  'your', 'our', 'my', 'this', 'that', 'free', 'new', 'book', 'start', 'get', 'view', 'see',
+  'try', 'request', 'schedule', 'contact', 'talk', 'speak', 'learn', 'more', 'now', 'today',
+  'call', 'demo', 'consultation', 'inquiry', 'enquiry',
+]);
+const HERO_FOUR_TIER_MESSAGE = 'Cut the 4-tier B2B SaaS hero stack to at most 2 text tiers (drop the kicker, the explanatory lead sentence, or the secondary CTA so the hero stage breathes).';
+const HERO_CTA_ECHO_MESSAGE = 'Keep hero CTA labels to a short action verb (e.g. 相談する) instead of echoing the hero title or service category noun inside the button.';
+
+function isHandoffMarkerCopy(copy) {
+  return hints.slice(0, 3).some(([, pattern]) => pattern.test(copy));
+}
+
+function hasAbstractPainPredicate(raw, copy) {
+  if (/^\|/u.test(raw)) return false;
+  const normalized = copy.normalize('NFKC').trim();
+  if (!normalized || Array.from(normalized).length > 140 || PAIN_EXCLUSION_LINE_RE.test(normalized)) return false;
+  if (/。.+[。！？!?]?$/u.test(normalized)) return false;
+
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(normalized)) {
+    const body = normalized.replace(PAIN_JP_LABEL_PREFIX_RE, '').trim();
+    if (!body || PAIN_JP_POLICY_REFUSAL_RE.test(body)) return false;
+    return JP_ABSTRACT_PAIN_END_RE.test(body);
+  }
+
+  if (!LIST_BULLET_RE.test(raw) && !DEF_DD_RE.test(raw) && !PAIN_EN_LABEL_PREFIX_RE.test(normalized)) {
+    return false;
+  }
+  const enBody = normalized.replace(PAIN_EN_LABEL_PREFIX_RE, '').trim();
+  if (!enBody || EN_PASSIVE_POLICY_EXCLUSION_RE.test(enBody)) return false;
+  return EN_ABSTRACT_PAIN_RE.test(enBody);
+}
+
+function findAbstractPainInventories(blocks) {
+  const flagged = new Map();
+  let legalDocument = false;
+  let currentH2;
+  let skipSection = true;
+  let matched = [];
+
+  const flushSection = () => {
+    if (!skipSection && currentH2 && matched.length >= 3) {
+      flagged.set(matched[0].number, currentH2.number);
+    }
+    matched = [];
+  };
+
+  for (const b of blocks) {
+    if (b.level === '#') {
+      flushSection();
+      const norm = b.copy.normalize('NFKC');
+      legalDocument = LEGAL_DOC_TITLE_RE.test(norm);
+      currentH2 = undefined;
+      skipSection = true;
+      continue;
+    }
+    if (b.level === '##') {
+      flushSection();
+      const norm = b.copy.normalize('NFKC').trim();
+      currentH2 = b;
+      skipSection = legalDocument
+        || NON_DISPLAY_SECTION_HEAD_RE.test(norm)
+        || PAIN_EXEMPT_SECTION_HEAD_RE.test(norm);
+      continue;
+    }
+    if (skipSection || !currentH2 || b.level) continue;
+    if (hasAbstractPainPredicate(b.raw, b.copy)) {
+      matched.push(b);
+    }
+  }
+  flushSection();
+  return flagged;
+}
+
+function extractMarkdownLinks(raw) {
+  const links = [];
+  for (const m of raw.matchAll(MD_LINK_GLOBAL_RE)) {
+    const label = m[1].replace(/\*\*|__|`/gu, '').trim();
+    const url = m[2].trim();
+    if (label) links.push({ label, url });
+  }
+  return links;
+}
+
+function isPureHeroCtaBlock(raw) {
+  const links = extractMarkdownLinks(raw);
+  if (links.length === 0) return false;
+  const remainder = raw
+    .replace(HERO_CTA_LINE_PREFIX_RE, '')
+    .replace(MD_LINK_GLOBAL_RE, '')
+    .replace(/[\s/／|｜・·•,、]+/gu, '')
+    .trim();
+  return remainder.length === 0;
+}
+
+function hasCompoundHeroTitle(copy) {
+  const stripped = copy.normalize('NFKC').replace(HERO_COMPOUND_SAFE_SLASH_RE, ' ').trim();
+  if (!HERO_COMPOUND_DIVIDER_RE.test(stripped)) return false;
+  const parts = stripped.split(HERO_COMPOUND_DIVIDER_RE).map((p) => p.trim()).filter(Boolean);
+  return parts.length >= 2;
+}
+
+function trimJapaneseSharedNoun(sub) {
+  return sub
+    .replace(/^[ぁ-ん\s・/／|｜—–―:：、,.()（）「」『』【】[\]-]+/gu, '')
+    .replace(/(?:を|に|へ|で|と|から|まで|より|の|や|も|が|は|する|します|できる|できます|[ぁ-ん]|[\s・/／|｜—–―:：、,.()（）「」『』【】[\]-])+$/gu, '');
+}
+
+function repeatsHeroServiceNoun(label, sources) {
+  const normLabel = label.normalize('NFKC').trim();
+  if (Array.from(normLabel).length < 12) return false;
+
+  const labelCompact = normLabel.toLowerCase().replace(/\s+/gu, '');
+  const labelHasCjk = /[\p{sc=Han}\p{sc=Katakana}]/u.test(labelCompact);
+
+  for (const src of sources) {
+    if (!src) continue;
+    const normSrc = src.normalize('NFKC').trim();
+    if (!normSrc) continue;
+
+    if (labelHasCjk && /[\p{sc=Han}\p{sc=Katakana}]/u.test(normSrc)) {
+      const srcCompact = normSrc.toLowerCase().replace(/\s+/gu, '');
+      const srcChars = Array.from(srcCompact);
+      for (let i = 0; i < srcChars.length; i++) {
+        for (let len = srcChars.length - i; len >= 5; len--) {
+          const candidate = srcChars.slice(i, i + len).join('');
+          if (!labelCompact.includes(candidate)) continue;
+          if (!/[\p{sc=Han}\p{sc=Katakana}]/u.test(candidate)) continue;
+          const core = trimJapaneseSharedNoun(candidate);
+          if (Array.from(core).length >= 5 && !GENERIC_JP_CTA_NOUN_RE.test(core)) {
+            return true;
+          }
+        }
+      }
+    }
+
+    const srcWords = normSrc.toLowerCase().match(/[a-z0-9]+(?:[-/][a-z0-9]+)*/gu) || [];
+    const labelWords = normLabel.toLowerCase().match(/[a-z0-9]+(?:[-/][a-z0-9]+)*/gu) || [];
+    if (srcWords.length > 0 && labelWords.length > 0) {
+      for (let i = 0; i < srcWords.length; i++) {
+        for (let j = 0; j < labelWords.length; j++) {
+          const shared = [];
+          let k = 0;
+          while (i + k < srcWords.length && j + k < labelWords.length && srcWords[i + k] === labelWords[j + k]) {
+            shared.push(srcWords[i + k]);
+            k++;
+          }
+          while (shared.length > 0 && EN_CTA_STOPWORDS.has(shared[0])) shared.shift();
+          while (shared.length > 0 && EN_CTA_STOPWORDS.has(shared[shared.length - 1])) shared.pop();
+          const isCompoundEnServiceNoun = shared.length >= 2
+            || (shared.length === 1 && (/[/-]/u.test(shared[0]) || (srcWords.length === 1 && shared[0].length >= 8)));
+          if (isCompoundEnServiceNoun && shared.join('').length >= 5) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function findHeroStackAndCtaEcho(blocks, heroReassuranceClutter) {
+  const flagged = new Map();
+  let currentH1;
+  let inOpening = false;
+  let heroBlocks = [];
+
+  const flushHero = () => {
+    if (!inOpening || !currentH1) {
+      inOpening = false;
+      heroBlocks = [];
+      return;
+    }
+    const h1Norm = currentH1.copy.normalize('NFKC');
+    if (LEGAL_DOC_TITLE_RE.test(h1Norm) || isHandoffMarkerCopy(currentH1.copy)) {
+      inOpening = false;
+      heroBlocks = [];
+      return;
+    }
+
+    const proseBlocks = [];
+    const ctaEntries = [];
+    const allLinkEntries = [];
+
+    for (const b of heroBlocks) {
+      if (isHandoffMarkerCopy(b.copy) || heroReassuranceClutter.has(b.number)) continue;
+      const links = extractMarkdownLinks(b.raw);
+      for (const link of links) allLinkEntries.push({ ...link, block: b });
+      if (!b.level && isPureHeroCtaBlock(b.raw)) {
+        for (const link of links) ctaEntries.push({ ...link, block: b });
+      } else {
+        proseBlocks.push(b);
+      }
+    }
+
+    const isAnchorTocOnly = ctaEntries.length >= 3
+      && proseBlocks.length === 0
+      && ctaEntries.every((entry) => entry.url.startsWith('#'));
+
+    if (!isAnchorTocOnly) {
+      const hasFourTierStack = (proseBlocks.length >= 2 && ctaEntries.length >= 2)
+        || (proseBlocks.length >= 3 && ctaEntries.length >= 1)
+        || (hasCompoundHeroTitle(currentH1.copy) && proseBlocks.length >= 1 && ctaEntries.length >= 2);
+      if (hasFourTierStack) {
+        const target = proseBlocks[proseBlocks.length - 1];
+        flagged.set(target.number, { related: currentH1.number, message: HERO_FOUR_TIER_MESSAGE });
+      }
+    }
+
+    const echoSources = [currentH1.copy];
+    if (proseBlocks[0]) echoSources.push(proseBlocks[0].copy);
+    for (const entry of allLinkEntries) {
+      if (!flagged.has(entry.block.number) && repeatsHeroServiceNoun(entry.label, echoSources)) {
+        flagged.set(entry.block.number, { related: currentH1.number, message: HERO_CTA_ECHO_MESSAGE });
+      }
+    }
+
+    inOpening = false;
+    heroBlocks = [];
+  };
+
+  for (const b of blocks) {
+    if (b.level === '#') {
+      flushHero();
+      currentH1 = b;
+      inOpening = true;
+      continue;
+    }
+    if (!inOpening) continue;
+    if (b.level === '##') {
+      flushHero();
+      continue;
+    }
+    heroBlocks.push(b);
+  }
+  flushHero();
+  return flagged;
+}
+
 function isProceduralHeading(text) {
   return PROCEDURAL_HEADING_RE.test(text.normalize('NFKC'));
 }
@@ -378,6 +633,8 @@ function scan(input) {
   const gratuitousIndexNumbering = findGratuitousIndexNumbering(blocks);
   const openingAnchorTocs = findOpeningAnchorTocs(blocks);
   const heroReassuranceClutter = findHeroReassuranceClutter(blocks);
+  const abstractPainInventories = findAbstractPainInventories(blocks);
+  const heroStackAndCtaEcho = findHeroStackAndCtaEcho(blocks, heroReassuranceClutter);
 
   const warnings = [];
   let heading;
@@ -403,6 +660,13 @@ function scan(input) {
     if (openingAnchorTocs.has(number)) report('opening-anchor-toc', openingAnchorTocs.get(number));
     if (heroReassuranceClutter.has(number)) {
       report('hero-reassurance-clutter', heroReassuranceClutter.get(number), HERO_REASSURANCE_MESSAGE);
+    }
+    if (heroStackAndCtaEcho.has(number)) {
+      const heroIssue = heroStackAndCtaEcho.get(number);
+      report('hero-four-tier-or-cta-echo', heroIssue.related, heroIssue.message);
+    }
+    if (abstractPainInventories.has(number)) {
+      report('abstract-pain-inventory', abstractPainInventories.get(number), ABSTRACT_PAIN_INVENTORY_MESSAGE);
     }
     if (!legalDocument && hasCyaImplementationDisclaimer(copy)) {
       report('cya-implementation-disclaimer', undefined, CYA_DISCLAIMER_MESSAGE);

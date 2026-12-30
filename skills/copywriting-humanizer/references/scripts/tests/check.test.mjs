@@ -538,3 +538,162 @@ test('flags coined-or-meta-heading on #, ##, and ### headings without flagging c
     '```',
   ].join('\n')), []);
 });
+
+test('flags abstract-pain-inventory when a ## section stacks >= 3 abstract inability/lack items in Japanese or English', () => {
+  const jpBullets = check([
+    '# 基幹システム刷新支援',
+    '## ご相談の多い場面',
+    '- 開発会社の提案や見積もりが妥当か、社内で判断できない',
+    '- AI開発ツールを試したいが、権限設計やセキュリティ境界を見極める人がいない',
+    '- リリース遅延や品質問題が続く案件を立て直したい',
+    '- 外注依存から段階的に内製化したいが、採用要件も移行手順も描けない',
+    '- 既存ベンダーへの懸念があるなか、第三者視点を出せる技術判断者がいない',
+  ].join('\n'));
+  assert.deepEqual(
+    jpBullets.filter(h => h.rule === 'abstract-pain-inventory').map(h => [h.line, h.related]),
+    [[3, 2]],
+  );
+  assert.match(jpBullets.find(h => h.rule === 'abstract-pain-inventory').message, /U16\/U17/);
+
+  const jpLabeledSubsections = check([
+    '# 設計監査サービス',
+    '## 技術顧問を呼ぶ場面',
+    '### 外注見積もりの稟議前',
+    '- 状況：外注先から数千万円規模の見積書と構成案が届いたが、妥当性を社内で精査できない',
+    '- 初動：見積明細と構成図を点検し、過剰設計と交渉論点を整理',
+    '### 停滞案件の継続判断',
+    '- 状況：遅延と障害が続き、現行コードを直すか作り直すかの経営判断が下せない',
+    '- 初動：履歴と依存関係を診断し、最短で動く再設計案を提示',
+    '### 開発プロセスの見直し',
+    '- 状況：AI支援ツールを現場へ入れたが、レビュー基準や評価軸が定まらない',
+    '- 初動：自動検証と相互レビューの運用手順を整備',
+    '### 老朽システムの内製化',
+    '- 状況：長年の外注システムを社内に戻したいが、業務を止めない移行手順が描けない',
+    '- 初動：依存関係を棚卸しし、90日の段階移行計画を設計',
+  ].join('\n'));
+  assert.deepEqual(
+    jpLabeledSubsections.filter(h => h.rule === 'abstract-pain-inventory').map(h => [h.line, h.related]),
+    [[4, 2]],
+  );
+
+  const enBullets = check([
+    '# Architecture Advisory',
+    '## When teams bring us in',
+    '- Vendor quotes arrived last week, but leadership cannot judge whether the scope is padded',
+    '- Engineers started piloting coding agents, yet there is no one in-house to set security boundaries',
+    '- Milestones keep slipping and the board is unsure whether to replace the agency',
+  ].join('\n'));
+  assert.deepEqual(
+    enBullets.filter(h => h.rule === 'abstract-pain-inventory').map(h => [h.line, h.related]),
+    [[3, 2]],
+  );
+});
+
+test('spares concrete desk-artifact triggers, <= 2 negative lines, policy exclusions, FAQs and comparison tables from abstract-pain-inventory', () => {
+  assert.deepEqual(check([
+    '# 設計監査サービス',
+    '## 支援が始まる場面',
+    '- 5,000万円の再構築見積書と構成図を前に、現行コードの継続可否を5営業日で監査',
+    '- 再見積もり前の構成図と3社比較表を5営業日で返却',
+    '- 週2回のPRレビューと本番障害の一次切り分けを直接担当',
+    '## 2件のみの背景整理',
+    '- 見積もりの妥当性を社内で判断できない',
+    '- 移行手順を単独では描けない',
+    '## 対応範囲と条件',
+    '- 対象外：ハードウェア保守と24時間有人監視は対応できません',
+    '- ※ 契約前の実コード監査はお受けできません',
+    '- 当日キャンセルの返金はできません',
+    '## よくある質問',
+    '- 仕様書がない状態でも判断できない箇所から整理します',
+    '- 専任担当がいないチームでも週次レビューから始められます',
+    '- 評価軸が定まらない段階でも現状診断のみ依頼できます',
+    '## Shipping & Returns',
+    '- Opened consumables cannot be returned after delivery.',
+    '- Promotional codes cannot be combined with volume discounts.',
+    '- Same-day orders cannot be canceled once packed.',
+    '## プラン比較',
+    '| 項目 | 社内単独 | 監査プラン |',
+    '| --- | --- | --- |',
+    '| 見積精査 | 判断できない | 5営業日で監査 |',
+    '| 境界設計 | 人がいない | 権限表を作成 |',
+    '| 移行計画 | 描けない | 90日計画を策定 |',
+    '## 素材メモ（非掲載）',
+    '- 見積もりが妥当か社内で判断できない',
+    '- セキュリティ境界を見極める人がいない',
+    '- 移行手順が描けない',
+  ].join('\n')).filter(h => h.rule === 'abstract-pain-inventory'), []);
+});
+
+test('flags hero-four-tier-or-cta-echo on 4-tier B2B SaaS hero stacks and verbatim service-noun CTA echoes', () => {
+  const fourTierExplicit = check([
+    '# Services — 外部技術顧問',
+    '経営視点の技術判断と実装を直接担う',
+    '要件整理・案件再建・外注評価まで、経営経験を持つ現役エンジニアが現場で進めます。',
+    '- 主ボタン：[相談する](/contact)',
+    '- 補助導線：[料金の目安を見る](#pricing)',
+    '## 料金',
+    '月額30万円から',
+  ].join('\n'));
+  assert.deepEqual(
+    fourTierExplicit.filter(h => h.rule === 'hero-four-tier-or-cta-echo').map(h => [h.line, h.related]),
+    [[3, 1]],
+  );
+  assert.match(fourTierExplicit.find(h => h.rule === 'hero-four-tier-or-cta-echo').message, /2 text tiers/);
+
+  const compoundTitleStack = check([
+    '# 外部技術顧問 / 設計監査',
+    '設計から実装再建、開発体制の構築まで',
+    '[技術相談を依頼する](/contact)',
+    '[料金を見る](#pricing)',
+    '## 支援内容',
+    '現行コードの監査と移行計画の策定',
+  ].join('\n'));
+  assert.deepEqual(
+    compoundTitleStack.filter(h => h.rule === 'hero-four-tier-or-cta-echo').map(h => [h.line, h.related]),
+    [[2, 1]],
+  );
+
+  const ctaEchoCases = check([
+    '# 外部技術顧問 / 設計監査',
+    '[外部技術顧問 / 設計監査を相談する](/contact)',
+    '## 支援内容',
+    '見積書と構成図を5営業日で点検します。',
+    '# Technical Advisory & Audit',
+    '[Request Technical Advisory Consultation](/contact)',
+    '## Scope',
+    'Architecture and vendor quote review.',
+  ].join('\n'));
+  assert.deepEqual(
+    ctaEchoCases.filter(h => h.rule === 'hero-four-tier-or-cta-echo').map(h => [h.line, h.related]),
+    [
+      [2, 1],
+      [6, 5],
+    ],
+  );
+  for (const h of ctaEchoCases.filter(x => x.rule === 'hero-four-tier-or-cta-echo')) {
+    assert.match(h.message, /short action verb/i);
+  }
+});
+
+test('spares lean 1- to 2-tier heroes and crisp verb CTAs from hero-four-tier-or-cta-echo', () => {
+  assert.deepEqual(check([
+    '# 現行コードの継続可否を5営業日で監査',
+    '[相談する](/contact)',
+    '## 料金',
+    '30万円（税別）',
+    '# Technical Advisory',
+    '5,000万円の再構築見積書と構成図を5営業日で点検します。',
+    '[相談する](/contact)',
+    '## Scope',
+    '見積明細と設計書の第三者監査',
+    '# 外部技術顧問 / 設計監査',
+    '[相談する](/contact)',
+    '[料金を見る](#pricing)',
+    '## 実績',
+    '基幹システム再設計',
+    '# Chair repair workshop',
+    '[Request a repair estimate](/contact)',
+    '## Services',
+    'Replacing upholstery and fixing loose joints.',
+  ].join('\n')), []);
+});

@@ -197,12 +197,26 @@ omissions as production instructions, separate from visible words.
    numbering on unordered items, a first-fold `#anchor` table of contents under
    `#`, hero reassurance strips (`登録不要・受動確認のみ・結果非保存`, `クレカ不要・無料`),
    or filler cross-page links to fill available space. Leave clean empty air
-   beneath the hero input or primary CTA. Apply **Subtraction Over CYA**: when a
+   beneath the hero input or primary CTA. Enforce the **2-Tier Hero Copy Budget
+   (No 4-Tier Hero Stack or CTA Noun Echo)**: cap the `#` opening hero at two text
+   tiers (for example, `#` headline alone on a visual stage, `kicker + # headline`,
+   or `# headline + one concrete artifact/proof line`), never stack a 4-tier B2B
+   SaaS hero (`kicker/compound category` + `headline` + `explanatory summary <p>` +
+   `primary + secondary CTAs`), and keep hero CTA labels to a short action verb
+   (`相談する`, `料金を見る`, `Book a call`) without repeating the `#` title or service
+   category noun inside `[label](url)`. Apply **Subtraction Over CYA**: when a
    sweeping claim (such as “nothing stored”) conflicts with backend rate-limiting
    or request handling, delete the sweeping claim rather than adding backend CYA
    disclaimers (IP identifiers, instance memory, DNS/TLS/GET mechanics) to the LP;
    keep data-handling specifics in `/privacy`.
-5. Give a display heading one job. Avoid AI-coined `〜化する` verbalizations
+5. Enforce the **Scene-Specificity Gate (No Period-Budget Gaming via Abstract
+   Worry Lists)**: never dodge a page sentence-period budget by compressing
+   “when clients call us” or challenge chapters into 3–5 period-free abstract
+   inability/lack items (`〜が、社内で判断できない`, `〜を見極める人がいない`, `〜手順も描けない`).
+   Replace generic organizational-lack bullets with a concrete desk trigger, a
+   named artifact on the table (such as a rebuild quote, architecture diagram or
+   stalled PR queue) and a concrete first-move deliverable with timeframe.
+6. Give a display heading one job. Avoid AI-coined `〜化する` verbalizations
    (`スコア化する`, `可視化する`), spatial clichés (`〜の先にあるリスク`), administrative
    meta-headings (`無料診断で確認する範囲`) and awkward calques (`外部からの自動スコア`).
    “No body” is a reason to select, never to concatenate sentences. For Japanese
@@ -215,6 +229,10 @@ omissions as production instructions, separate from visible words.
 When revising or auditing consult [patterns](references/patterns.md) or
 [Japanese patterns](references/patterns.ja.md). Use them on a draft that feels generic.
 
+- Check the `#` hero budget and every pain/trigger chapter first: confirm the
+  opening uses at most two text tiers with a short verb CTA (no 4-tier SaaS stack
+  or category-echoing button) and that no `##` chapter stacks three or more
+  `"〜できない / 〜がいない"` worry lines instead of desk scenes and artifacts.
 - Check a brand opening with the planned media. Check who does what and why
   the work is credible across the page, including profiles, captions and cases.
   If only text is available, flag what still needs visual review. A label

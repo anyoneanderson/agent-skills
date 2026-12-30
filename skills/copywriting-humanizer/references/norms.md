@@ -67,10 +67,26 @@ and evidence that matter. If a sales pitch shrinks to “How it works” or “F
 bring back the detail that could change the reader's choice.
 
 Do not open a page with an in-page `#anchor` table of contents under `# ` (`h1`);
-start directly with the offer, facts or work. Leave clean empty air beneath a hero
+start directly with the offer, facts or work. Keep the opening `# ` hero within a
+**2-tier text budget** (`# ` headline alone on a visual stage, `kicker + # headline`,
+or `# headline + one concrete artifact/proof line`) instead of stacking a 4-tier B2B
+SaaS hero (`kicker/compound category` + `headline` + `explanatory summary sentence` +
+`primary + secondary CTAs`), and keep hero CTA labels to a crisp action verb
+(`[相談する](/contact)`, `[料金を見る](#pricing)`, `[Book a call](/contact)`) without
+repeating the hero title or service category noun inside the button
+(`[外部技術顧問 / 設計監査を相談する](/contact)`). Leave clean empty air beneath a hero
 URL input, form or primary CTA: cut single-line micro-trust reassurance strips
 (`登録不要・受動確認のみ・結果非保存 · 確認範囲と安全性`, `クレカ不要・無料・最短3分`, `No credit card · No signup`)
 and place concrete pricing or contract conditions in dedicated chapters below `## `.
+Never game a sentence-period budget by compressing a trigger or challenge chapter
+into three or more period-free abstract inability/lack bullets
+(`開発会社の提案や見積もりが妥当か、社内で判断できない`, `移行手順も描けない`,
+`cannot judge in-house whether the vendor quote is fair`). Replace generic lack
+statements with the concrete artifact on the buyer's desk and the first-move
+deliverable: for example, rewrite `"開発会社の提案や見積もりが妥当か、社内で判断できない"` into
+`"5,000万円の再構築見積書と構成図を前に、現行コードの継続可否を5営業日で監査"` (or in English,
+rewrite `"Proposals arrived from an agency, but we cannot judge in-house whether the estimate is fair"`
+into `"Audit a ¥50M rebuild quote and architecture diagram in 5 business days to verify whether the current codebase can continue"`).
 Apply the **Subtraction Over CYA Principle**: when a sweeping claim such as
 “nothing stored” (`結果非保存`) requires a backend implementation footnote (rate-limit
 IP identifiers, instance memory, or `DNS照会、TLS接続、決められたパスへのGET` caveats), cut

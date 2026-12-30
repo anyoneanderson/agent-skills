@@ -116,9 +116,17 @@ eligibility terms constant across directions.
 
 1. **Preview.** Read the scene for each direction (A, B and C), including
    what happens where and the work readers see next. Draft only the opening
-   two chapters (#1 and #2). If a scene is missing, tell the director what
-   needs to be seen before settling the line. For #3 onward return only
-   “Material notes (not for display)” with chapter IDs, selected facts,
+   two chapters (#1 and #2). Match each direction's hero copy budget to its
+   distinct stage instead of feeding the same 4-tier B2B SaaS hero stack
+   (`kicker` + `headline` + `40-char explanatory <p>` + `primary + secondary CTAs`)
+   or category-echoing CTA (`[外部技術顧問 / 設計監査を相談する]`) to all three options:
+   for example, pair a quiet visual/film stage option with a 1-line `# ` headline
+   alone (or `No tagline`) and one short verb CTA (`[相談する](/contact)`), while
+   giving a proof-driven `[data-ui-preview]` or artifact-dossier option a tight
+   `# ` headline plus concrete preview/artifact labels — never exceeding two hero
+   text tiers (`hero-four-tier-or-cta-echo`). If a scene is missing, tell the
+   director what needs to be seen before settling the line. For #3 onward return
+   only “Material notes (not for display)” with chapter IDs, selected facts,
    disclosure scope, fixed strings and mandatory terms. Leave item counts
    and prose length open.
 2. **After selection.** Get the chosen draft, the designer's slot list for
@@ -212,8 +220,29 @@ choosing section-heading language, body density and CTA phrasing:
   reassurance strips beneath the primary input or CTA (`hero-reassurance-clutter`),
   no backend CYA implementation disclaimers (`cya-implementation-disclaimer`), no
   AI-coined `〜化する` verbalizations, spatial clichés or administrative scope
-  headings (`coined-or-meta-heading`), and no parenthetical `(残りN件)` CTA
-  clutter (`button-remaining-count`).
+  headings (`coined-or-meta-heading`), no 4-tier B2B SaaS hero stacks or
+  category-noun CTA echoes (`hero-four-tier-or-cta-echo`), no stacked abstract
+  `"〜できない / 〜がいない"` worry lists (`abstract-pain-inventory`), and no
+  parenthetical `(残りN件)` CTA clutter (`button-remaining-count`).
+
+### Structuring trigger and intervention chapters for `U16` and `U17`
+
+When a `landing-humanizer` brief assigns a “when clients call us”, consultation-trigger
+or turnaround chapter to parts **`U16` (`trigger-scene-artifact-dossier`)** or
+**`U17` (`before-after-intervention-ledger`)**, never compress the chapter into 3–5
+period-free inability bullets (`開発会社の提案や見積もりが妥当か、社内で判断できない`,
+`境界を見極める人がいない`, `移行手順も描けない`) to stay under the page sentence-period
+cap (`<= 14` `。`). Even pairing four `"状況：〜が、〜できない／下せない／定まらない／描けない"`
+lines with `"初動：..."` lines still reads as an AI B2B worry checklist and triggers
+`abstract-pain-inventory`. Instead, anchor each entry on:
+
+1. **Concrete desk trigger & named artifact** — the physical document, repository state
+   or decision deadline on the buyer's desk (such as a ¥50M rebuild quote and system
+   diagram before board sign-off, or six months of stalled vendor PRs).
+2. **First-move deliverable & timeframe** — what the practitioner inspects and returns
+   first (such as a 5-business-day codebase continuation audit and 3-vendor comparison
+   sheet, or a 90-day phased cutover plan), ending on a concrete noun, metric or action
+   rather than an inability predicate.
 
 If neither `DESIGN.md` nor the director brief declares `standalone-lp`, treat the
 route as `site-unified` and ask the director before overriding any top-page axis.
